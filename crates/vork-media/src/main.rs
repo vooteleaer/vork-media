@@ -10,7 +10,7 @@ use std::sync::{Arc, RwLock};
 
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::Router as Axum;
 use vork_jellyfin::operation::Router;
 use vork_jellyfin::{Guid, API_VERSION, OPERATIONS};
@@ -31,7 +31,8 @@ const USAGE: &str = "usage: vork-media [options] --library NAME [--library NAME 
   --store DIR       the vØrk storage node's store (default: the usual one)
   --token-file F    this app's token for the node (default DATA/token)
   --user NAME       the name to sign in with (default: the OS user)
-  --password-file F the password to sign in with (default: none asked)";
+  --password-file F the password to sign in with (default: none asked)
+  --web DIR         a Jellyfin web client build to serve at /web (jellyfin-web's dist)";
 
 pub struct Config {
     pub listen: SocketAddr,
@@ -41,6 +42,7 @@ pub struct Config {
     pub user: String,
     pub password: Option<String>,
     pub libraries: Vec<String>,
+    pub web: Option<PathBuf>,
 }
 
 pub struct App {
@@ -58,6 +60,7 @@ struct Args {
     data: PathBuf,
     store: Option<PathBuf>,
     token_file: Option<PathBuf>,
+    web: Option<PathBuf>,
     user: Option<String>,
     password_file: Option<PathBuf>,
     libraries: Vec<String>,
@@ -71,6 +74,7 @@ fn args() -> Result<Args, String> {
         data: PathBuf::from("vork-media-data"),
         store: None,
         token_file: None,
+        web: None,
         user: None,
         password_file: None,
         libraries: Vec::new(),
@@ -85,6 +89,7 @@ fn args() -> Result<Args, String> {
             "--data" => a.data = PathBuf::from(value()?),
             "--store" => a.store = Some(PathBuf::from(value()?)),
             "--token-file" => a.token_file = Some(PathBuf::from(value()?)),
+            "--web" => a.web = Some(PathBuf::from(value()?)),
             "--user" => a.user = Some(value()?),
             "--password-file" => a.password_file = Some(PathBuf::from(value()?)),
             "--library" => a.libraries.push(value()?),
@@ -163,6 +168,7 @@ async fn main() {
         user,
         password,
         libraries: a.libraries.clone(),
+        web: a.web.clone(),
     };
     let app = Arc::new(App {
         config,
@@ -252,12 +258,81 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     if req.method() == Method::OPTIONS {
         return cors(StatusCode::NO_CONTENT.into_response());
     }
+    if let Some(dir) = &app.config.web {
+        if rest == "/" {
+            return Redirect::to(&format!("{base}/web/")).into_response();
+        }
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("/web") && (rest.len() == 4 || rest.as_bytes()[4] == b'/') {
+            return web_file(dir, &rest[4..]).await;
+        }
+    }
     let matched = match app.router.find(req.method().as_str(), rest) {
         Ok(m) => m,
         Err(true) => return api::status(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
         Err(false) => return api::status(StatusCode::NOT_FOUND, "no such path"),
     };
     cors(api::answer(app.clone(), matched, req).await)
+}
+
+/// A file of the web client: `rel` is the path after `/web`. Only plain
+/// names below `dir` are served; `/` and folders give their index.html.
+async fn web_file(dir: &std::path::Path, rel: &str) -> Response {
+    let mut path = dir.to_path_buf();
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        let Ok(part) = percent_decode(part) else {
+            return api::status(StatusCode::BAD_REQUEST, "bad path");
+        };
+        if part == "." || part == ".." || part.contains(['/', '\\']) {
+            return api::status(StatusCode::BAD_REQUEST, "bad path");
+        }
+        path.push(part);
+    }
+    if tokio::fs::metadata(&path).await.map(|m| m.is_dir()).unwrap_or(false) {
+        path.push("index.html");
+    }
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let kind = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+                "html" => "text/html; charset=utf-8",
+                "js" | "mjs" => "text/javascript; charset=utf-8",
+                "css" => "text/css; charset=utf-8",
+                "json" | "map" => "application/json",
+                "svg" => "image/svg+xml",
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "gif" => "image/gif",
+                "ico" => "image/x-icon",
+                "webp" => "image/webp",
+                "woff" => "font/woff",
+                "woff2" => "font/woff2",
+                "ttf" => "font/ttf",
+                "wasm" => "application/wasm",
+                "txt" => "text/plain; charset=utf-8",
+                "xml" => "application/xml",
+                "webmanifest" => "application/manifest+json",
+                _ => "application/octet-stream",
+            };
+            ([(header::CONTENT_TYPE, kind)], bytes).into_response()
+        }
+        Err(_) => api::status(StatusCode::NOT_FOUND, "no such file"),
+    }
+}
+
+fn percent_decode(s: &str) -> Result<String, ()> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = s.get(i + 1..i + 3).ok_or(())?;
+            out.push(u8::from_str_radix(h, 16).map_err(|_| ())?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
 }
 
 /// The address clients reach this server at: the one they used (clients
