@@ -762,7 +762,8 @@ async fn hls(app: &Arc<App>, it: &Item, m: &Matched, q: &Query, raw_query: &str)
     const M3U8: &str = "application/vnd.apple.mpegurl";
     match m.op.id {
         "GetMasterHlsVideoPlaylist" | "HeadMasterHlsVideoPlaylist" => {
-            cors_text(transcode::master_playlist(&params, params.width(&probe), raw_query), M3U8)
+            let variants = transcode::Params::ladder(&params, &probe);
+            cors_text(transcode::master_playlist(&variants, &probe, raw_query), M3U8)
         }
         "GetVariantHlsVideoPlaylist" => {
             let duration = if probe.duration > 0.0 { probe.duration } else { it.run_time_ticks.unwrap_or(0) as f64 / 10_000_000.0 };

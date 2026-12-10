@@ -25,6 +25,9 @@ use vork_jellyfin::Guid;
 use crate::catalog::Item;
 use crate::App;
 
+/// The lower variants of an adaptive stream: height, video bitrate.
+const RUNGS: [(i32, u64); 3] = [(720, 3_000_000), (480, 1_400_000), (360, 700_000)];
+
 /// Segment length in seconds.
 pub const SEGMENT: f64 = 6.0;
 /// Audio bitrate of a transcode.
@@ -275,6 +278,21 @@ impl Params {
         Params { item, height: height & !1, video_bitrate, audio }
     }
 
+    /// The variants of an adaptive stream, best first: the one for the
+    /// client's limit, then each lower rung of the ladder (never above the
+    /// source's size).
+    pub fn ladder(top: &Params, probe: &Probe) -> Vec<Params> {
+        let source_h = probe.video.as_ref().map(|v| v.height).unwrap_or(1080);
+        let mut out = vec![top.clone()];
+        for (h, vb) in RUNGS {
+            let last = out.last().unwrap();
+            if h < last.height && vb < last.video_bitrate && h <= source_h.max(360) {
+                out.push(Params { item: top.item, height: h, video_bitrate: vb, audio: top.audio });
+            }
+        }
+        out
+    }
+
     pub fn from_query(item: Guid, q: &dyn Fn(&str) -> Option<String>) -> Option<Params> {
         Some(Params {
             item,
@@ -311,6 +329,9 @@ struct Job {
     /// The last segment asked for.
     asked: i64,
     paused: bool,
+    /// Paused because its player switched to another variant: stays paused
+    /// until asked again.
+    parked: bool,
     touched: Instant,
 }
 
@@ -396,6 +417,22 @@ impl Transcoder {
     /// Segment `n` of a transcode for a play session: from the running job,
     /// or from a new one started at `n`.
     pub async fn segment(&self, app: &App, probe: &Probe, session: &str, params: Params, n: i64) -> Result<PathBuf, String> {
+        // A job per variant: a player switching between them leaves the
+        // other one paused (it is ahead) until it idles out.
+        let key = format!("{session}/{}p{}", params.height, params.video_bitrate / 1000);
+        let prefix = format!("{session}/");
+        let session = key.as_str();
+        {
+            // The player's other variants stop taking the GPU.
+            let mut jobs = self.jobs.lock().await;
+            for (k, j) in jobs.iter_mut() {
+                if k.starts_with(&prefix) && k != session && !j.parked {
+                    pause(&j.child);
+                    j.paused = true;
+                    j.parked = true;
+                }
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             {
@@ -405,6 +442,11 @@ impl Transcoder {
                         let file = j.dir.join(format!("s{n}.ts"));
                         let made = produced(&j.dir);
                         j.touched = Instant::now();
+                        if j.parked {
+                            j.parked = false;
+                            j.paused = false;
+                            resume(&j.child);
+                        }
                         if file.exists() {
                             j.asked = n;
                             forget_behind(&j.dir, n);
@@ -515,13 +557,17 @@ impl Transcoder {
             .spawn()
             .map_err(|e| format!("{}: {e}", self.ffmpeg))?;
         eprintln!("transcode {session}: {:?} {}p {} kb/s from segment {n}", mode, h, vb / 1000);
-        Ok(Job { params: p.clone(), dir, child, mode, start: n, asked: n, paused: false, touched: Instant::now() })
+        Ok(Job { params: p.clone(), dir, child, mode, start: n, asked: n, paused: false, parked: false, touched: Instant::now() })
     }
 
     /// Stops a play session's transcode (or every one when `None`).
     pub async fn stop(&self, session: Option<&str>) {
         let mut jobs = self.jobs.lock().await;
-        let keys: Vec<String> = jobs.keys().filter(|k| session.is_none_or(|s| s == k.as_str())).cloned().collect();
+        let keys: Vec<String> = jobs
+            .keys()
+            .filter(|k| session.is_none_or(|s| k.split('/').next() == Some(s)))
+            .cloned()
+            .collect();
         for k in keys {
             if let Some(mut j) = jobs.remove(&k) {
                 resume(&j.child);
@@ -546,7 +592,7 @@ impl Transcoder {
             if !j.paused && ahead > AHEAD_PAUSE {
                 pause(&j.child);
                 j.paused = true;
-            } else if j.paused && ahead < AHEAD_RESUME {
+            } else if j.paused && !j.parked && ahead < AHEAD_RESUME {
                 resume(&j.child);
                 j.paused = false;
             }
@@ -628,15 +674,33 @@ pub fn variant_playlist(duration: f64, query: &str) -> String {
     s
 }
 
-/// The master playlist: one variant (its size and bitrate).
-pub fn master_playlist(p: &Params, width: i32, query: &str) -> String {
-    format!(
-        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH={},AVERAGE-BANDWIDTH={},RESOLUTION={}x{},CODECS=\"avc1.640028,mp4a.40.2\"\nmain.m3u8?{query}\n",
-        (p.video_bitrate + AUDIO_BITRATE) * 6 / 5,
-        p.video_bitrate + AUDIO_BITRATE,
-        width,
-        p.height
-    )
+/// The master playlist: every variant, best first, each its own video
+/// playlist (the query with its size and bitrate).
+pub fn master_playlist(variants: &[Params], probe: &Probe, query: &str) -> String {
+    let mut s = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+    for p in variants {
+        let level = if p.height > 720 { "640029" } else if p.height > 480 { "64001f" } else { "64001e" };
+        let q = with_param(&with_param(query, "VideoBitrate", &p.video_bitrate.to_string()), "MaxHeight", &p.height.to_string());
+        s.push_str(&format!(
+            "#EXT-X-STREAM-INF:BANDWIDTH={},AVERAGE-BANDWIDTH={},RESOLUTION={}x{},CODECS=\"avc1.{level},mp4a.40.2\"\nmain.m3u8?{q}\n",
+            (p.video_bitrate + AUDIO_BITRATE) * 6 / 5,
+            p.video_bitrate + AUDIO_BITRATE,
+            p.width(probe),
+            p.height,
+        ));
+    }
+    s
+}
+
+/// A query string with one parameter set (case ignored in its name).
+pub fn with_param(query: &str, key: &str, value: &str) -> String {
+    let mut parts: Vec<String> = query
+        .split('&')
+        .filter(|p| !p.is_empty() && !p.split('=').next().unwrap_or("").eq_ignore_ascii_case(key))
+        .map(str::to_string)
+        .collect();
+    parts.push(format!("{key}={value}"));
+    parts.join("&")
 }
 
 #[cfg(test)]
@@ -691,6 +755,19 @@ mod tests {
         let small = Params::for_limit(id, &p, 1_000_000, None);
         assert_eq!((small.height, small.video_bitrate), (360, 808_000));
         assert_eq!(Params::for_limit(id, &p, 4_000_000, None).width(&p), 1280);
+    }
+
+    #[test]
+    fn ladders() {
+        let p = probe();
+        let top = Params::for_limit(Guid([1; 16]), &p, 120_000_000, None);
+        let l = Params::ladder(&top, &p);
+        assert_eq!(l.iter().map(|v| v.height).collect::<Vec<_>>(), [1080, 720, 480, 360]);
+        let top = Params::for_limit(Guid([1; 16]), &p, 2_000_000, None);
+        assert_eq!(Params::ladder(&top, &p).iter().map(|v| v.height).collect::<Vec<_>>(), [480, 360]);
+        let m = master_playlist(&l, &p, "a=1&VideoBitrate=9&MaxHeight=1080");
+        assert!(m.contains("RESOLUTION=1280x720"));
+        assert!(m.contains("main.m3u8?a=1&VideoBitrate=3000000&MaxHeight=720\n"));
     }
 
     #[test]
