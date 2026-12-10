@@ -257,8 +257,23 @@ impl Catalog {
                     subs.push((folder, parts.join("."), Subtitle { file, language, forced, hearing_impaired: hi }));
                 } else if BOOK_AUDIO.contains(&ext.as_str()) || (top == "books" && AUDIO.contains(&ext.as_str())) {
                     let view = c.view(ViewKind::Books);
-                    let (title, year) = p.title_year(dirs.last().copied().filter(|d| !d.eq_ignore_ascii_case("books")).unwrap_or(&stem));
-                    let author = if dirs.len() >= 3 { Some(dirs[dirs.len() - 2].to_string()) } else { attr_str(r, "audio.artist") };
+                    // `Books/Author/Book/…` (a folder per book), `Books/Author/Book.m4b` (one file per
+                    // book, named by it), `Books/Book/part 1.mp3`, `Books/Book.m4b`.
+                    let inner: Vec<&str> = dirs.iter().copied().skip(if top == "books" { 1 } else { 0 }).collect();
+                    let one_file = BOOK_AUDIO.contains(&ext.as_str());
+                    let (name, folder_author) = match inner.len() {
+                        0 => (stem.to_string(), None),
+                        1 if one_file => (stem.to_string(), Some(inner[0].to_string())),
+                        1 => (inner[0].to_string(), None),
+                        n => (inner[n - 1].to_string(), Some(inner[n - 2].to_string())),
+                    };
+                    let author = folder_author.or_else(|| attr_str(r, "audio.artist"));
+                    // "Author - Title.m4b": the title alone.
+                    let name = match &author {
+                        Some(a) => name.strip_prefix(&format!("{a} - ")).map(str::to_string).unwrap_or(name),
+                        None => name,
+                    };
+                    let (title, year) = p.title_year(&name);
                     let mut item = c.file_item(id, Kind::AudioBook, attr_str(r, "audio.album").unwrap_or(title), view, file, ticks);
                     item.year = year.or_else(|| attr_num(r, "audio.year").map(|y| y as i32));
                     item.artist = author.map(|a| (made_id("person", &a), a));
@@ -535,5 +550,22 @@ mod tests {
         assert!(c.items.values().all(|i| i.kind != Kind::Movie || i.name != "poster"), "pictures aren't films");
         assert_eq!(c.views.len(), 4);
         assert_eq!(c.items[&c.views[0]].name, "Movies");
+    }
+
+    #[test]
+    fn books_laid_out_every_way() {
+        let records = vec![
+            rec(1, "/Books/Test Author/Test Book.m4b", &[]),
+            rec(2, "/Books/Some Author/Some Author - Other Book (2019).m4b", &[]),
+            rec(3, "/Books/A Book in Parts/01.mp3", &[]),
+            rec(4, "/Books/Lone Book.m4b", &[]),
+        ];
+        let c = Catalog::build(&[("t".into(), records)]);
+        let get = |i: u8| &c.items[&format!("{i:032x}").parse().unwrap()];
+        let who = |i: u8| get(i).artist.as_ref().map(|a| a.1.clone());
+        assert_eq!((get(1).name.as_str(), who(1).as_deref()), ("Test Book", Some("Test Author")));
+        assert_eq!((get(2).name.as_str(), get(2).year, who(2).as_deref()), ("Other Book", Some(2019), Some("Some Author")));
+        assert_eq!((get(3).name.as_str(), who(3)), ("A Book in Parts", None));
+        assert_eq!(get(4).name, "Lone Book");
     }
 }
