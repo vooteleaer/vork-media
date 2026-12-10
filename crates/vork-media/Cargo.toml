@@ -8,8 +8,13 @@ publish.workspace = true
 
 [dependencies]
 vork-jellyfin = { path = "../vork-jellyfin" }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
-serde = "1"
+libvork = { path = "../../../vork-storage/crates/libvork" }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json", "ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+futures-util = "0.3"
+form_urlencoded = "1"
+regex = "1"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 getrandom = "0.3"

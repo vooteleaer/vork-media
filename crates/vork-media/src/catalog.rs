@@ -1,0 +1,459 @@
+//! What the libraries hold, as Jellyfin's items: films, series with their
+//! seasons and episodes, music by artist and album, audiobooks.
+//!
+//! Built from the records' paths and attributes (`path`, `mime`, `duration`,
+//! `audio.*`), the way Jellyfin reads a folder: `Title (Year)/Title.mkv`,
+//! `Series/Season 1/Series - S01E02 - Name.mkv`, `Artist/Album/01 Track.flac`,
+//! a subtitle file beside its video (`Film.et.srt`). A file's item ID is its
+//! record's ID; folders' (views, series, seasons, albums, artists) are made
+//! from their names, so they stay the same across rebuilds.
+
+use std::collections::HashMap;
+
+use libvork::{AttrValue, RecordView};
+use regex::Regex;
+use sha2::{Digest, Sha256};
+use vork_jellyfin::Guid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    View(ViewKind),
+    Movie,
+    Series,
+    Season,
+    Episode,
+    MusicArtist,
+    MusicAlbum,
+    Audio,
+    AudioBook,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewKind {
+    Movies,
+    Shows,
+    Music,
+    Books,
+}
+
+impl ViewKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ViewKind::Movies => "Movies",
+            ViewKind::Shows => "Shows",
+            ViewKind::Music => "Music",
+            ViewKind::Books => "Books",
+        }
+    }
+}
+
+/// A file's content, where to read it.
+#[derive(Debug, Clone)]
+pub struct File {
+    pub ns: String,
+    pub cap: String,
+    pub size: u64,
+    pub path: String,
+    /// Its extension, lowercased: what Jellyfin calls the container.
+    pub container: String,
+    pub mime: Option<String>,
+}
+
+/// A subtitle file beside a video.
+#[derive(Debug, Clone)]
+pub struct Subtitle {
+    pub file: File,
+    pub language: Option<String>,
+    pub forced: bool,
+    pub hearing_impaired: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub id: Guid,
+    pub kind: Kind,
+    pub name: String,
+    pub sort_name: String,
+    pub parent: Option<Guid>,
+    /// The view (top folder) it's in.
+    pub view: Guid,
+    pub year: Option<i32>,
+    /// Episode, track or season number.
+    pub index: Option<i32>,
+    /// An episode's season, a track's disc.
+    pub parent_index: Option<i32>,
+    pub series: Option<(Guid, String)>,
+    pub season: Option<(Guid, String)>,
+    pub album: Option<(Guid, String)>,
+    pub artist: Option<(Guid, String)>,
+    pub run_time_ticks: Option<i64>,
+    pub file: Option<File>,
+    pub subtitles: Vec<Subtitle>,
+    pub children: Vec<Guid>,
+}
+
+#[derive(Default)]
+pub struct Catalog {
+    pub items: HashMap<Guid, Item>,
+    /// The views in a fixed order.
+    pub views: Vec<Guid>,
+}
+
+const VIDEO: &[&str] = &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "mpg", "mpeg", "ogv", "3gp"];
+const AUDIO: &[&str] = &["mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "wma", "alac", "aiff", "ape", "wv"];
+const BOOK_AUDIO: &[&str] = &["m4b"];
+const SUBTITLE: &[&str] = &["srt", "vtt", "ass", "ssa", "sub"];
+
+/// A stable ID for a folder-like item: from its kind and name.
+pub fn made_id(kind: &str, key: &str) -> Guid {
+    let h = Sha256::digest(format!("vork-media/{kind}/{}", key.to_lowercase()).as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&h[..16]);
+    Guid(b)
+}
+
+fn attr<'a>(r: &'a RecordView, key: &str) -> Option<&'a AttrValue> {
+    r.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn attr_str(r: &RecordView, key: &str) -> Option<String> {
+    match attr(r, key)? {
+        AttrValue::Str(s) => Some(s.clone()),
+        AttrValue::Int(i) => Some(i.to_string()),
+        AttrValue::List(l) => l.first().and_then(|v| if let AttrValue::Str(s) = v { Some(s.clone()) } else { None }),
+        _ => None,
+    }
+}
+
+fn attr_num(r: &RecordView, key: &str) -> Option<f64> {
+    match attr(r, key)? {
+        AttrValue::Int(i) => Some(*i as f64),
+        AttrValue::Float(f) => Some(*f),
+        AttrValue::Str(s) => s.split('/').next()?.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// The name a sort goes by: without a leading article, lowercased.
+fn sort_name(name: &str) -> String {
+    let l = name.to_lowercase();
+    for a in ["the ", "a ", "an "] {
+        if let Some(rest) = l.strip_prefix(a) {
+            return rest.to_string();
+        }
+    }
+    l
+}
+
+struct Patterns {
+    episode: Regex,
+    year: Regex,
+    quality: Regex,
+    season_dir: Regex,
+    track: Regex,
+}
+
+impl Patterns {
+    fn new() -> Patterns {
+        Patterns {
+            episode: Regex::new(r"(?i)\bS(\d{1,2})\s?E(\d{1,3})(?:-?E\d{1,3})?\b").unwrap(),
+            year: Regex::new(r"^(.*?)\s*\((\d{4})\)\s*$").unwrap(),
+            quality: Regex::new(r"(?i)\s+(?:[\[(]?(?:WEB-?Rip|WEB-?DL|Blu-?Ray|BDRip|BRRip|HDTV|DVDRip|Remux|\d{3,4}p)\b).*$").unwrap(),
+            season_dir: Regex::new(r"(?i)^(?:season\s*(\d+)|specials|s(\d+))$").unwrap(),
+            track: Regex::new(r"^(?:(\d{1,2})-)?(\d{1,3})[\s._-]+(.+)$").unwrap(),
+        }
+    }
+
+    /// `Title (2023) WEBRip-1080p` → (`Title`, 2023).
+    fn title_year(&self, s: &str) -> (String, Option<i32>) {
+        let s = self.quality.replace(s, "").trim().to_string();
+        match self.year.captures(&s) {
+            Some(c) => (c[1].trim().to_string(), c[2].parse().ok()),
+            None => (s, None),
+        }
+    }
+}
+
+fn split_name(path: &str) -> (Vec<&str>, &str, String, String) {
+    let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let file = parts.last().copied().unwrap_or("");
+    let (stem, ext) = match file.rfind('.') {
+        Some(i) => (file[..i].to_string(), file[i + 1..].to_lowercase()),
+        None => (file.to_string(), String::new()),
+    };
+    (parts[..parts.len().saturating_sub(1)].to_vec(), file, stem, ext)
+}
+
+impl Catalog {
+    /// The catalog of these libraries' records.
+    pub fn build(libraries: &[(String, Vec<RecordView>)]) -> Catalog {
+        let p = Patterns::new();
+        let mut c = Catalog::default();
+        let mut subs: Vec<(String, String, Subtitle)> = Vec::new(); // (folder, stem, sub)
+        let mut videos_by_folder: HashMap<String, Vec<Guid>> = HashMap::new();
+        for (ns, records) in libraries {
+            for r in records {
+                let Some(path) = attr_str(r, "path") else { continue };
+                let Some(cap) = r.blocks.first() else { continue };
+                let Ok(id) = r.id.parse::<Guid>() else { continue };
+                let (dirs, _file, stem, ext) = split_name(&path);
+                let file = File {
+                    ns: ns.clone(),
+                    cap: cap.clone(),
+                    size: attr_num(r, "size").unwrap_or(0.0) as u64,
+                    path: path.clone(),
+                    container: ext.clone(),
+                    mime: attr_str(r, "mime"),
+                };
+                let ticks = attr_num(r, "duration").map(|s| (s * 10_000_000.0) as i64);
+                let top = dirs.first().map(|d| d.to_lowercase()).unwrap_or_default();
+                let folder = dirs.join("/");
+                if SUBTITLE.contains(&ext.as_str()) {
+                    // `Film.et.srt`, `Film.et.sdh.srt`, `Film.en.forced.srt`
+                    let mut parts: Vec<&str> = stem.split('.').collect();
+                    let mut language = None;
+                    let (mut forced, mut hi) = (false, false);
+                    while parts.len() > 1 {
+                        let last = parts[parts.len() - 1].to_lowercase();
+                        match last.as_str() {
+                            "forced" => forced = true,
+                            "sdh" | "hi" | "cc" => hi = true,
+                            l if (l.len() == 2 || l.len() == 3) && l.chars().all(|ch| ch.is_ascii_alphabetic()) => {
+                                language.get_or_insert(l.to_string());
+                            }
+                            _ => break,
+                        }
+                        parts.pop();
+                    }
+                    subs.push((folder, parts.join("."), Subtitle { file, language, forced, hearing_impaired: hi }));
+                } else if BOOK_AUDIO.contains(&ext.as_str()) || (top == "books" && AUDIO.contains(&ext.as_str())) {
+                    let view = c.view(ViewKind::Books);
+                    let (title, year) = p.title_year(dirs.last().copied().filter(|d| !d.eq_ignore_ascii_case("books")).unwrap_or(&stem));
+                    let author = if dirs.len() >= 3 { Some(dirs[dirs.len() - 2].to_string()) } else { attr_str(r, "audio.artist") };
+                    let mut item = c.file_item(id, Kind::AudioBook, attr_str(r, "audio.album").unwrap_or(title), view, file, ticks);
+                    item.year = year.or_else(|| attr_num(r, "audio.year").map(|y| y as i32));
+                    item.artist = author.map(|a| (made_id("person", &a), a));
+                    c.insert_under(item, view);
+                } else if AUDIO.contains(&ext.as_str()) {
+                    let view = c.view(ViewKind::Music);
+                    let artist = attr_str(r, "audio.albumartist")
+                        .or_else(|| attr_str(r, "audio.artist"))
+                        .or_else(|| if dirs.len() >= 3 { Some(dirs[dirs.len() - 2].to_string()) } else { None })
+                        .unwrap_or_else(|| "Unknown artist".into());
+                    let album_name = attr_str(r, "audio.album").or_else(|| dirs.last().map(|d| d.to_string())).unwrap_or_else(|| "Unknown album".into());
+                    let (album_title, album_year) = p.title_year(&album_name);
+                    let artist_id = c.folder(Kind::MusicArtist, &artist, &artist, view, view);
+                    let album_id = c.folder(Kind::MusicAlbum, &format!("{artist}/{album_title}"), &album_title, artist_id, view);
+                    if let Some(a) = c.items.get_mut(&album_id) {
+                        a.year = a.year.or(album_year).or_else(|| attr_num(r, "audio.year").map(|y| y as i32));
+                        a.artist = Some((artist_id, artist.clone()));
+                    }
+                    let (num, title) = match p.track.captures(&stem) {
+                        Some(cap) => (cap[2].parse().ok(), cap[3].to_string()),
+                        None => (None, stem.clone()),
+                    };
+                    let mut item = c.file_item(id, Kind::Audio, attr_str(r, "audio.title").unwrap_or(title), view, file, ticks);
+                    item.index = attr_num(r, "audio.track").map(|n| n as i32).or(num);
+                    item.parent_index = attr_num(r, "audio.disc").map(|n| n as i32);
+                    item.album = Some((album_id, album_title));
+                    item.artist = Some((artist_id, artist));
+                    item.year = attr_num(r, "audio.year").map(|y| y as i32);
+                    c.insert_under(item, album_id);
+                } else if VIDEO.contains(&ext.as_str()) {
+                    if let Some(ep) = p.episode.captures(&stem) {
+                        let view = c.view(ViewKind::Shows);
+                        let season_no: i32 = ep[1].parse().unwrap_or(1);
+                        let episode_no: i32 = ep[2].parse().unwrap_or(0);
+                        // The series is the folder above `Season N`/`Specials`, else the file's folder.
+                        let series_dir = match dirs.iter().rposition(|d| p.season_dir.is_match(d)) {
+                            Some(i) if i > 0 => dirs[i - 1],
+                            _ => dirs.last().copied().unwrap_or(&stem),
+                        };
+                        let (series_name, series_year) = p.title_year(series_dir);
+                        let series_id = c.folder(Kind::Series, &series_name, &series_name, view, view);
+                        if let Some(s) = c.items.get_mut(&series_id) {
+                            s.year = s.year.or(series_year);
+                        }
+                        let season_name = if season_no == 0 { "Specials".to_string() } else { format!("Season {season_no}") };
+                        let season_id = c.folder(Kind::Season, &format!("{series_name}/{season_no}"), &season_name, series_id, view);
+                        if let Some(s) = c.items.get_mut(&season_id) {
+                            s.index = Some(season_no);
+                            s.series = Some((series_id, series_name.clone()));
+                            s.sort_name = format!("{season_no:04}");
+                        }
+                        // `Series - S01E02 - Name WEBDL-1080p` → `Name`
+                        let after = stem[ep.get(0).unwrap().end()..].trim_start_matches([' ', '-', '.', '_']);
+                        let (title, _) = p.title_year(after);
+                        let title = if title.is_empty() { format!("Episode {episode_no}") } else { title };
+                        let mut item = c.file_item(id, Kind::Episode, title, view, file, ticks);
+                        item.index = Some(episode_no);
+                        item.parent_index = Some(season_no);
+                        item.sort_name = format!("{season_no:04}-{episode_no:04}");
+                        item.series = Some((series_id, series_name));
+                        item.season = Some((season_id, season_name));
+                        c.insert_under(item, season_id);
+                        videos_by_folder.entry(folder).or_default().push(id);
+                    } else {
+                        let view = c.view(ViewKind::Movies);
+                        // `Movies/Title (Year)/file.mkv`: the folder names it; a file
+                        // straight in a top folder names itself.
+                        let name_from = if dirs.len() >= 2 { dirs[dirs.len() - 1] } else { &stem };
+                        let (title, year) = p.title_year(name_from);
+                        let mut item = c.file_item(id, Kind::Movie, title, view, file, ticks);
+                        item.year = year;
+                        c.insert_under(item, view);
+                        videos_by_folder.entry(folder).or_default().push(id);
+                    }
+                }
+            }
+        }
+        // Subtitles go with the video in their folder whose file name they start with.
+        for (folder, stem, sub) in subs {
+            let Some(ids) = videos_by_folder.get(&folder) else { continue };
+            let target = ids
+                .iter()
+                .filter_map(|id| c.items.get(id).map(|it| (id, it)))
+                .find(|(_, it)| it.file.as_ref().is_some_and(|f| split_name(&f.path).2.eq_ignore_ascii_case(&stem)))
+                .or_else(|| if ids.len() == 1 { c.items.get(&ids[0]).map(|it| (&ids[0], it)) } else { None })
+                .map(|(id, _)| *id);
+            if let Some(id) = target {
+                c.items.get_mut(&id).unwrap().subtitles.push(sub);
+            }
+        }
+        for it in c.items.values_mut() {
+            it.subtitles.sort_by(|a, b| a.language.cmp(&b.language));
+        }
+        let order = [ViewKind::Movies, ViewKind::Shows, ViewKind::Music, ViewKind::Books];
+        c.views.sort_by_key(|v| match c.items.get(v).map(|i| i.kind) {
+            Some(Kind::View(k)) => order.iter().position(|o| *o == k).unwrap_or(9),
+            _ => 9,
+        });
+        c
+    }
+
+    fn view(&mut self, kind: ViewKind) -> Guid {
+        let id = made_id("view", kind.name());
+        if !self.items.contains_key(&id) {
+            self.items.insert(id, blank(id, Kind::View(kind), kind.name().to_string(), None, id));
+            self.views.push(id);
+        }
+        id
+    }
+
+    fn folder(&mut self, kind: Kind, key: &str, name: &str, parent: Guid, view: Guid) -> Guid {
+        let id = made_id(&format!("{kind:?}"), key);
+        if !self.items.contains_key(&id) {
+            self.items.insert(id, blank(id, kind, name.to_string(), Some(parent), view));
+            if let Some(p) = self.items.get_mut(&parent) {
+                p.children.push(id);
+            }
+        }
+        id
+    }
+
+    fn file_item(&self, id: Guid, kind: Kind, name: String, view: Guid, file: File, ticks: Option<i64>) -> Item {
+        let mut it = blank(id, kind, name, None, view);
+        it.file = Some(file);
+        it.run_time_ticks = ticks;
+        it
+    }
+
+    fn insert_under(&mut self, mut item: Item, parent: Guid) {
+        item.parent = Some(parent);
+        let id = item.id;
+        self.items.insert(id, item);
+        if let Some(p) = self.items.get_mut(&parent) {
+            p.children.push(id);
+        }
+    }
+
+    /// Every item below `id`, at any depth.
+    pub fn descendants(&self, id: Guid) -> Vec<Guid> {
+        let mut out = Vec::new();
+        let mut stack = vec![id];
+        while let Some(i) = stack.pop() {
+            if let Some(it) = self.items.get(&i) {
+                for ch in &it.children {
+                    out.push(*ch);
+                    stack.push(*ch);
+                }
+            }
+        }
+        out
+    }
+
+    /// The item's ancestors, nearest first.
+    pub fn ancestors(&self, id: Guid) -> Vec<Guid> {
+        let mut out = Vec::new();
+        let mut at = self.items.get(&id).and_then(|i| i.parent);
+        while let Some(p) = at {
+            out.push(p);
+            at = self.items.get(&p).and_then(|i| i.parent);
+        }
+        out
+    }
+}
+
+fn blank(id: Guid, kind: Kind, name: String, parent: Option<Guid>, view: Guid) -> Item {
+    Item {
+        id,
+        kind,
+        sort_name: sort_name(&name),
+        name,
+        parent,
+        view,
+        year: None,
+        index: None,
+        parent_index: None,
+        series: None,
+        season: None,
+        album: None,
+        artist: None,
+        run_time_ticks: None,
+        file: None,
+        subtitles: Vec::new(),
+        children: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(id: u8, path: &str, extra: &[(&str, AttrValue)]) -> RecordView {
+        let mut attrs = vec![("path".to_string(), AttrValue::Str(path.into()))];
+        attrs.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        RecordView { id: format!("{id:032x}"), attrs, blocks: vec![format!("cap{id}")] }
+    }
+
+    #[test]
+    fn films_series_music_books() {
+        let records = vec![
+            rec(1, "/Movies/Society of the Snow (2023)/Society of the Snow (2023) WEBRip-1080p.mkv", &[("duration", AttrValue::Int(8640))]),
+            rec(2, "/Movies/Society of the Snow (2023)/Society of the Snow (2023) WEBRip-1080p.et.srt", &[]),
+            rec(3, "/Series/Mr. Bean/Season 1/Mr. Bean - S01E06 - Mr. Bean Rides Again WEBDL-1080p.mkv", &[]),
+            rec(4, "/Series/Mr. Bean/Specials/Mr. Bean - S00E08 - Bean Bluray-1080p.mp4", &[]),
+            rec(5, "/Music/Aphex Twin/Selected Ambient Works 85–92 (1992)/01 Xtal.flac", &[]),
+            rec(6, "/Books/Richard Ayoade/The Grip of Film/Richard Ayoade - The Grip of Film.m4b", &[]),
+        ];
+        let c = Catalog::build(&[("t".into(), records)]);
+        let film = &c.items[&format!("{:032x}", 1).parse().unwrap()];
+        assert_eq!((film.name.as_str(), film.year, film.kind), ("Society of the Snow", Some(2023), Kind::Movie));
+        assert_eq!(film.run_time_ticks, Some(86_400_000_000));
+        assert_eq!(film.subtitles.len(), 1);
+        assert_eq!(film.subtitles[0].language.as_deref(), Some("et"));
+        let ep = &c.items[&format!("{:032x}", 3).parse().unwrap()];
+        assert_eq!((ep.name.as_str(), ep.index, ep.parent_index), ("Mr. Bean Rides Again", Some(6), Some(1)));
+        assert_eq!(ep.series.as_ref().unwrap().1, "Mr. Bean");
+        let special = &c.items[&format!("{:032x}", 4).parse().unwrap()];
+        assert_eq!(special.season.as_ref().unwrap().1, "Specials");
+        let track = &c.items[&format!("{:032x}", 5).parse().unwrap()];
+        assert_eq!((track.name.as_str(), track.index), ("Xtal", Some(1)));
+        assert_eq!(track.album.as_ref().unwrap().1, "Selected Ambient Works 85–92");
+        assert_eq!(track.artist.as_ref().unwrap().1, "Aphex Twin");
+        let book = &c.items[&format!("{:032x}", 6).parse().unwrap()];
+        assert_eq!((book.kind, book.name.as_str()), (Kind::AudioBook, "The Grip of Film"));
+        assert_eq!(c.views.len(), 4);
+        assert_eq!(c.items[&c.views[0]].name, "Movies");
+    }
+}

@@ -6,58 +6,100 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
-use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router as Axum;
-use serde_json::{json, Value};
-use vork_jellyfin::operation::{Matched, Router};
-use vork_jellyfin::{models, Guid, API_VERSION, OPERATIONS};
+use vork_jellyfin::operation::Router;
+use vork_jellyfin::{Guid, API_VERSION, OPERATIONS};
 
-const USAGE: &str = "usage: vork-media [--listen ADDR] [--base-url /PATH] [--name NAME] [--data DIR]
+mod api;
+mod catalog;
+mod socket;
+mod state;
+mod vork;
 
+const USAGE: &str = "usage: vork-media [options] --library NAME [--library NAME ...]
+
+  --library NAME    a vØrk storage library to serve (repeat for more)
   --listen ADDR     where to listen (default 0.0.0.0:8096, Jellyfin's port)
   --base-url /PATH  serve under this path, as Jellyfin's BaseUrl (default none)
   --name NAME       the server's name in clients (default: the host's name)
-  --data DIR        where it keeps its own state (default ./vork-media-data)";
+  --data DIR        where it keeps its own state (default ./vork-media-data)
+  --store DIR       the vØrk storage node's store (default: the usual one)
+  --token-file F    this app's token for the node (default DATA/token)
+  --user NAME       the name to sign in with (default: the OS user)
+  --password-file F the password to sign in with (default: none asked)";
 
-struct Config {
+pub struct Config {
+    pub listen: SocketAddr,
+    pub base_url: String,
+    pub name: String,
+    pub id: Guid,
+    pub user: String,
+    pub password: Option<String>,
+    pub libraries: Vec<String>,
+}
+
+pub struct App {
+    pub config: Config,
+    router: Router,
+    pub vork: vork::Vork,
+    pub catalog: RwLock<Arc<catalog::Catalog>>,
+    pub state: state::State,
+}
+
+struct Args {
     listen: SocketAddr,
     base_url: String,
-    name: String,
-    id: Guid,
+    name: Option<String>,
+    data: PathBuf,
+    store: Option<PathBuf>,
+    token_file: Option<PathBuf>,
+    user: Option<String>,
+    password_file: Option<PathBuf>,
+    libraries: Vec<String>,
 }
 
-struct App {
-    config: Config,
-    router: Router,
-}
-
-fn args() -> Result<(SocketAddr, String, Option<String>, PathBuf), String> {
-    let mut listen: SocketAddr = "0.0.0.0:8096".parse().unwrap();
-    let mut base_url = String::new();
-    let mut name = None;
-    let mut data = PathBuf::from("vork-media-data");
+fn args() -> Result<Args, String> {
+    let mut a = Args {
+        listen: "0.0.0.0:8096".parse().unwrap(),
+        base_url: String::new(),
+        name: None,
+        data: PathBuf::from("vork-media-data"),
+        store: None,
+        token_file: None,
+        user: None,
+        password_file: None,
+        libraries: Vec::new(),
+    };
     let mut it = std::env::args().skip(1);
-    while let Some(a) = it.next() {
-        let mut value = || it.next().ok_or(format!("{a} needs a value"));
-        match a.as_str() {
-            "--listen" => listen = value()?.parse().map_err(|e| format!("--listen: {e}"))?,
-            "--base-url" => base_url = value()?,
-            "--name" => name = Some(value()?),
-            "--data" => data = PathBuf::from(value()?),
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--listen" => a.listen = value()?.parse().map_err(|e| format!("--listen: {e}"))?,
+            "--base-url" => a.base_url = value()?,
+            "--name" => a.name = Some(value()?),
+            "--data" => a.data = PathBuf::from(value()?),
+            "--store" => a.store = Some(PathBuf::from(value()?)),
+            "--token-file" => a.token_file = Some(PathBuf::from(value()?)),
+            "--user" => a.user = Some(value()?),
+            "--password-file" => a.password_file = Some(PathBuf::from(value()?)),
+            "--library" => a.libraries.push(value()?),
             "-h" | "--help" => return Err(String::new()),
-            _ => return Err(format!("unknown argument {a}")),
+            _ => return Err(format!("unknown argument {arg}")),
         }
     }
-    let base_url = base_url.trim_end_matches('/').to_string();
-    if !base_url.is_empty() && !base_url.starts_with('/') {
+    a.base_url = a.base_url.trim_end_matches('/').to_string();
+    if !a.base_url.is_empty() && !a.base_url.starts_with('/') {
         return Err("--base-url must start with /".into());
     }
-    Ok((listen, base_url, name, data))
+    if a.libraries.is_empty() {
+        return Err("name at least one --library".into());
+    }
+    Ok(a)
 }
 
 /// The server's ID, made once and kept in the data folder: clients know a
@@ -86,9 +128,14 @@ fn host_name() -> String {
         .unwrap_or_else(|| "vork-media".into())
 }
 
+fn fail(msg: String) -> ! {
+    eprintln!("{msg}");
+    std::process::exit(1);
+}
+
 #[tokio::main]
 async fn main() {
-    let (listen, base_url, name, data) = match args() {
+    let a = match args() {
         Ok(a) => a,
         Err(e) => {
             if !e.is_empty() {
@@ -98,35 +145,93 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let id = match server_id(&data) {
-        Ok(id) => id,
-        Err(e) => {
-            eprintln!("data folder {}: {e}", data.display());
-            std::process::exit(1);
-        }
+    let id = server_id(&a.data).unwrap_or_else(|e| fail(format!("data folder {}: {e}", a.data.display())));
+    let token_file = a.token_file.clone().unwrap_or_else(|| a.data.join("token"));
+    let token = std::fs::read_to_string(&token_file)
+        .map(|t| t.trim().to_string())
+        .unwrap_or_else(|e| fail(format!("app token {}: {e} (make one with `vork-storage app add`)", token_file.display())));
+    let password = a.password_file.as_ref().map(|f| {
+        std::fs::read_to_string(f).map(|p| p.trim_end_matches(['\r', '\n']).to_string()).unwrap_or_else(|e| fail(format!("password file {}: {e}", f.display())))
+    });
+    let user = a.user.clone().or_else(|| std::env::var("USERNAME").ok()).or_else(|| std::env::var("USER").ok()).unwrap_or_else(|| "vork".into());
+    let store = a.store.clone().unwrap_or_else(libvork::default_store_dir);
+    let config = Config {
+        listen: a.listen,
+        base_url: a.base_url.clone(),
+        name: a.name.clone().unwrap_or_else(host_name),
+        id,
+        user,
+        password,
+        libraries: a.libraries.clone(),
     };
-    let config = Config { listen, base_url, name: name.unwrap_or_else(host_name), id };
-    let app = Arc::new(App { config, router: Router::new(OPERATIONS) });
-    let listener = match tokio::net::TcpListener::bind(listen).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("listen {listen}: {e}");
-            std::process::exit(1);
-        }
-    };
+    let app = Arc::new(App {
+        config,
+        router: Router::new(OPERATIONS),
+        vork: vork::Vork::new(store, token),
+        catalog: RwLock::new(Arc::new(catalog::Catalog::default())),
+        state: state::State::open(&a.data),
+    });
+    if let Err(e) = refresh(&app).await {
+        fail(format!("reading the libraries: {e}"));
+    }
+    for ns in app.config.libraries.clone() {
+        tokio::spawn(follow(app.clone(), ns));
+    }
+    let listener = tokio::net::TcpListener::bind(a.listen).await.unwrap_or_else(|e| fail(format!("listen {}: {e}", a.listen)));
     eprintln!(
-        "vork-media {} (Jellyfin API {API_VERSION}, {} operations) on http://{listen}{}",
+        "vork-media {} (Jellyfin API {API_VERSION}, {} operations) on http://{}{}; {} items",
         env!("CARGO_PKG_VERSION"),
         OPERATIONS.len(),
-        app.config.base_url
+        a.listen,
+        app.config.base_url,
+        app.catalog.read().unwrap().items.len()
     );
-    let svc = Axum::new().fallback(handle).with_state(app);
+    let svc = Axum::new().fallback(handle).with_state(app.clone());
     if let Err(e) = axum::serve(listener, svc).with_graceful_shutdown(async {
         let _ = tokio::signal::ctrl_c().await;
     })
     .await
     {
         eprintln!("server: {e}");
+    }
+    app.state.flush();
+}
+
+/// Reads every library and builds the catalog anew.
+async fn refresh(app: &App) -> Result<(), String> {
+    let mut libs = Vec::new();
+    for ns in &app.config.libraries {
+        libs.push((ns.clone(), app.vork.records(ns).await?));
+    }
+    let cat = catalog::Catalog::build(&libs);
+    *app.catalog.write().unwrap() = Arc::new(cat);
+    Ok(())
+}
+
+/// Rebuilds the catalog when a library changes (a few seconds after, so a
+/// burst of changes is one rebuild).
+async fn follow(app: Arc<App>, ns: String) {
+    let mut since = 0;
+    loop {
+        match app.vork.watch(&ns, since, 60_000).await {
+            Ok(count) if count != since => {
+                let first = since == 0;
+                since = count;
+                if first {
+                    continue;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                match refresh(&app).await {
+                    Ok(()) => eprintln!("{ns} changed: {} items", app.catalog.read().unwrap().items.len()),
+                    Err(e) => eprintln!("{ns}: {e}"),
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("watching {ns}: {e}");
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
+        }
     }
 }
 
@@ -142,78 +247,28 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         None
     };
     let Some(rest) = rest.map(|r| if r.is_empty() { "/" } else { r }) else {
-        return status(StatusCode::NOT_FOUND, "no such path");
+        return api::status(StatusCode::NOT_FOUND, "no such path");
     };
     if req.method() == Method::OPTIONS {
         return cors(StatusCode::NO_CONTENT.into_response());
     }
     let matched = match app.router.find(req.method().as_str(), rest) {
         Ok(m) => m,
-        Err(true) => return status(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
-        Err(false) => return status(StatusCode::NOT_FOUND, "no such path"),
+        Err(true) => return api::status(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
+        Err(false) => return api::status(StatusCode::NOT_FOUND, "no such path"),
     };
-    cors(answer(&app, &matched, &req))
-}
-
-/// The answer to one matched operation.
-fn answer(app: &App, m: &Matched, req: &Request) -> Response {
-    match m.op.id {
-        "GetPublicSystemInfo" => json_response(&public_info(app, req)),
-        "GetPingSystem" | "PostPingSystem" => json_response(&json!(app.config.name)),
-        "GetPublicUsers" => json_response(&Vec::<models::UserDto>::new()),
-        "GetQuickConnectEnabled" => json_response(&json!(false)),
-        "GetBrandingOptions" => json_response(&models::BrandingOptionsDto::default()),
-        _ => not_done(m),
-    }
+    cors(api::answer(app.clone(), matched, req).await)
 }
 
 /// The address clients reach this server at: the one they used (clients
 /// switch to the advertised address, so it must not be `0.0.0.0`).
-fn local_address(app: &App, req: &Request) -> String {
-    let host = req
-        .headers()
+pub fn local_address(app: &App, headers: &HeaderMap) -> String {
+    let host = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .map(str::to_string)
         .unwrap_or_else(|| app.config.listen.to_string());
     format!("http://{host}{}", app.config.base_url)
-}
-
-fn public_info(app: &App, req: &Request) -> models::PublicSystemInfo {
-    models::PublicSystemInfo {
-        local_address: Some(local_address(app, req)),
-        server_name: Some(app.config.name.clone()),
-        version: Some(API_VERSION.into()),
-        product_name: Some("vork-media".into()),
-        operating_system: Some(String::new()),
-        id: Some(app.config.id.to_string()),
-        startup_wizard_completed: Some(true),
-        ..Default::default()
-    }
-}
-
-fn not_done(m: &Matched) -> Response {
-    let body = json!({ "error": "not implemented in vork-media yet", "operation": m.op.id });
-    let mut r = json_response(&body);
-    *r.status_mut() = StatusCode::NOT_IMPLEMENTED;
-    r
-}
-
-fn json_response<T: serde::Serialize>(v: &T) -> Response {
-    match serde_json::to_vec(v) {
-        Ok(bytes) => {
-            let mut r = Response::new(Body::from(bytes));
-            r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
-            r
-        }
-        Err(e) => status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    }
-}
-
-fn status(code: StatusCode, msg: &str) -> Response {
-    let mut r = json_response(&Value::from(msg));
-    *r.status_mut() = code;
-    r
 }
 
 /// Jellyfin allows any origin (its web client may be served elsewhere).

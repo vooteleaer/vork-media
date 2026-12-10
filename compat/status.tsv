@@ -1,7 +1,74 @@
 # operation	status	note
-GetPublicSystemInfo	done	
+AuthenticateUserByName	done	
+GetAncestors	done	
+GetAudioStream	done	
+GetAudioStreamByContainer	done	
+GetBitrateTestBytes	done	
+GetBrandingCss	stub	
+GetBrandingOptions	stub	
+GetCurrentUser	done	
+GetDisplayPreferences	done	
+GetDownload	done	
+GetEndpointInfo	done	
+GetEpisodes	done	
+GetFile	done	
+GetGenres	stub	
+GetIntros	stub	
+GetIntrosLegacy	stub	
+GetItem	done	
+GetItemByUserIdLegacy	done	
+GetItemCollections	stub	
+GetItemImageInfos	stub	no images yet
+GetItemUserData	done	
+GetItems	done	
+GetItemsByUserIdLegacy	done	
+GetLatestMedia	done	
+GetLyrics	stub	404 until lyrics are read
+GetNextUp	done	
 GetPingSystem	done	
+GetPlaybackInfo	done	
+GetPostedPlaybackInfo	done	direct play only; no probing or transcoding yet
+GetPublicSystemInfo	done	
+GetPublicUsers	done	the one user
+GetQueryFilters	stub	
+GetQueryFiltersLegacy	stub	
+GetQuickConnectEnabled	stub	
+GetRecommendedPrograms	stub	
+GetRemoteImageProviders	stub	
+GetResumeItems	done	
+GetSeasons	done	
+GetStudios	stub	
+GetSubtitle	done	
+GetSubtitleWithTicks	done	
+GetSystemInfo	done	
+GetThemeMedia	stub	
+GetUniversalAudioStream	done	
+GetUserById	done	
+GetUserViews	done	
+GetUsers	done	
+GetUtcTime	done	
+GetVideoStream	done	
+GetVideoStreamByContainer	done	
+HeadAudioStream	done	
+HeadAudioStreamByContainer	done	
+HeadUniversalAudioStream	done	
+HeadVideoStream	done	
+HeadVideoStreamByContainer	done	
+MarkFavoriteItem	done	
+MarkFavoriteItemLegacy	done	
+MarkPlayedItem	done	
+MarkUnplayedItem	done	
+PingPlaybackSession	stub	
+PostCapabilities	stub	
+PostFullCapabilities	stub	
 PostPingSystem	done	
-GetPublicUsers	stub	no user list on the login page; users sign in by name
-GetQuickConnectEnabled	stub	Quick Connect off for now
-GetBrandingOptions	stub	no login disclaimer or custom CSS
+ReportPlaybackProgress	done	
+ReportPlaybackStart	done	
+ReportPlaybackStopped	done	
+ReportSessionEnded	done	
+StopEncodingProcess	stub	nothing to stop yet
+SyncPlayGetGroups	stub	
+UnmarkFavoriteItem	done	
+UnmarkFavoriteItemLegacy	done	
+UpdateDisplayPreferences	done	
+WebSocket	stub	keep-alives only
