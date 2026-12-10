@@ -58,6 +58,10 @@ pub struct VideoStream {
     pub bit_depth: Option<i32>,
     pub frame_rate: Option<f32>,
     pub bitrate: Option<u64>,
+    /// ffprobe's color_transfer: smpte2084 is HDR10, arib-std-b67 HLG.
+    pub transfer: Option<String>,
+    pub aspect: Option<String>,
+    pub ref_frames: Option<i32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -116,6 +120,9 @@ impl Probe {
                         bit_depth,
                         frame_rate: rate,
                         bitrate: num(s.get("bit_rate")).map(|b| b as u64),
+                        transfer: s.get("color_transfer").and_then(|x| x.as_str()).map(str::to_string),
+                        aspect: s.get("display_aspect_ratio").and_then(|x| x.as_str()).filter(|a| *a != "0:1").map(str::to_string),
+                        ref_frames: s.get("refs").and_then(|x| x.as_i64()).map(|r| r as i32),
                     });
                 }
                 "audio" => p.audio.push(AudioStream {

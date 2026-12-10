@@ -37,7 +37,7 @@ pub const HANDLED: &[&str] = &[
     "MarkFavoriteItem", "UnmarkFavoriteItem",
     "MarkFavoriteItemLegacy", "UnmarkFavoriteItemLegacy", "MarkPlayedItem", "MarkUnplayedItem", "GetItemUserData",
     "StopEncodingProcess", "WebSocket", "GetMasterHlsVideoPlaylist", "HeadMasterHlsVideoPlaylist",
-    "GetVariantHlsVideoPlaylist", "GetHlsVideoSegment",
+    "GetVariantHlsVideoPlaylist", "GetHlsVideoSegment", "GetItemSegments",
 ];
 
 /// Image operations answer 404 until items have images.
@@ -165,6 +165,7 @@ pub async fn answer(app: Arc<App>, m: Matched, req: Request) -> Response {
         "GetIntros" | "GetIntrosLegacy" | "GetStudios" | "GetGenres" | "GetRecommendedPrograms" => json_of(&result(Vec::new(), 0, None)),
         "GetItemCollections" | "SyncPlayGetGroups" | "GetRemoteImageProviders" | "GetItemImageInfos" => json_of(&Vec::<Value>::new()),
         "GetLyrics" => status(StatusCode::NOT_FOUND, "no lyrics"),
+        "GetItemSegments" => json_of(&json!({ "Items": [], "TotalRecordCount": 0, "StartIndex": 0 })),
         "GetPostedPlaybackInfo" | "GetPlaybackInfo" => match item_id.and_then(|i| cat.items.get(&i)) {
             Some(it) if it.file.is_some() => {
                 let mut sid = [0u8; 16];
@@ -607,6 +608,18 @@ fn probe_streams(p: &Probe) -> Vec<MediaStream> {
             bit_rate: v.bitrate.map(|b| b as i32),
             display_title: Some(title),
             is_default: true,
+            is_avc: Some(v.codec == "h264"),
+            aspect_ratio: v.aspect.clone(),
+            ref_frames: v.ref_frames,
+            video_range: match v.transfer.as_deref() {
+                Some("smpte2084") | Some("arib-std-b67") => VideoRange::HDR,
+                _ => VideoRange::SDR,
+            },
+            video_range_type: match v.transfer.as_deref() {
+                Some("smpte2084") => VideoRangeType::HDR10,
+                Some("arib-std-b67") => VideoRangeType::HLG,
+                _ => VideoRangeType::SDR,
+            },
             ..Default::default()
         });
     }
