@@ -241,7 +241,21 @@ async fn follow(app: Arc<App>, ns: String) {
     }
 }
 
+/// Every request, logged with its answer: what clients ask for, and what is
+/// still missing, is read from this. Web client files are not logged.
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let started = std::time::Instant::now();
+    let response = route(app, req).await;
+    let lower = path.to_ascii_lowercase();
+    if !lower.contains("/web/") {
+        eprintln!("{method} {path} {} {}ms", response.status().as_u16(), started.elapsed().as_millis());
+    }
+    response
+}
+
+async fn route(app: Arc<App>, req: Request) -> Response {
     let path = req.uri().path();
     let base = &app.config.base_url;
     // Jellyfin serves under its base URL only; a bare `/` goes to the web client.
