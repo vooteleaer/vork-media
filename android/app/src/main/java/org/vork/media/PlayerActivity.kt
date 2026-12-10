@@ -6,12 +6,17 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.TextView
 import android.widget.Toast
+import androidx.media3.common.MediaMetadata
 import androidx.activity.ComponentActivity
 import androidx.annotation.OptIn
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -30,6 +35,7 @@ import com.google.common.util.concurrent.ListenableFuture
 @OptIn(UnstableApi::class)
 class PlayerActivity : ComponentActivity() {
     private lateinit var view: PlayerView
+    private lateinit var title: TextView
     private var video: ExoPlayer? = null
     private var tracker: PlayTracker? = null
     private var controller: ListenableFuture<MediaController>? = null
@@ -48,9 +54,18 @@ class PlayerActivity : ComponentActivity() {
             setShowNextButton(true)
             setShowPreviousButton(true)
             keepScreenOn = true
-            setFullscreenButtonClickListener { }
         }
-        setContentView(view)
+        // What plays, over the player: a song has no picture of its own to show it.
+        title = TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setPadding(48, 96, 48, 0)
+        }
+        setContentView(FrameLayout(this).apply {
+            addView(view)
+            addView(title, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        })
         val ids = intent.getStringArrayListExtra(IDS).orEmpty()
         val items = ids.mapNotNull { Media.item(it) }.filter { it.file != null }
         val start = intent.getLongExtra(POSITION, 0)
@@ -58,6 +73,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun playVideo(items: List<Item>, start: Long) {
+        // A phone turns sideways for a film; either side up.
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, view).apply {
             hide(WindowInsetsCompat.Type.systemBars())
@@ -69,6 +86,25 @@ class PlayerActivity : ComponentActivity() {
         p.setMediaItems(items.map { Playlist.mediaItem(it) }, 0, start)
         p.prepare()
         p.playWhenReady = true
+        p.addListener(object : Player.Listener {
+            // The subtitle language picked here is the one the next video starts with.
+            override fun onTrackSelectionParametersChanged(parameters: androidx.media3.common.TrackSelectionParameters) {
+                val picked = parameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_TEXT }
+                val off = C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes ||
+                    (picked == null && parameters.ignoredTextSelectionFlags and C.SELECTION_FLAG_DEFAULT != 0)
+                if (off) {
+                    Media.subtitleLanguage = ""
+                    return
+                }
+                if (picked == null) return
+                picked.trackIndices.firstOrNull()?.let { picked.mediaTrackGroup.getFormat(it).language }
+                    ?.let { Media.subtitleLanguage = it }
+            }
+            // The last video over: back to where it was started from.
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) finish()
+            }
+        })
         video = p
         tracker = PlayTracker(p)
         view.player = p
@@ -83,6 +119,10 @@ class PlayerActivity : ComponentActivity() {
         f.addListener({
             val c = runCatching { f.get() }.getOrNull() ?: return@addListener
             c.addListener(errors)
+            c.addListener(object : Player.Listener {
+                override fun onMediaMetadataChanged(m: MediaMetadata) = showTitle(m)
+            })
+            showTitle(c.mediaMetadata)
             if (items.isNotEmpty()) {
                 c.setMediaItems(items.map { Playlist.mediaItem(it) }, 0, start)
                 c.prepare()
@@ -91,6 +131,11 @@ class PlayerActivity : ComponentActivity() {
             view.player = c
             view.showController()
         }, mainExecutor)
+    }
+
+    private fun showTitle(m: MediaMetadata) {
+        title.text = listOfNotNull(m.title, listOfNotNull(m.artist, m.albumTitle).joinToString(" · ").takeIf { it.isNotEmpty() })
+            .joinToString("\n")
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

@@ -102,10 +102,12 @@ object Playlist {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
             .apply {
-                // Subtitles in the device's language when a video has them.
-                trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setPreferredTextLanguage(Locale.getDefault().language)
-                    .build()
+                // Subtitles in the language last picked, else the device's; none if none was picked.
+                val lang = Media.subtitleLanguage
+                trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
+                    if (lang == "") setPreferredTextLanguage(null).setIgnoredTextSelectionFlags(C.SELECTION_FLAG_FORCED.inv())
+                    else setPreferredTextLanguage(lang ?: Locale.getDefault().language)
+                }.build()
             }
     }
 }

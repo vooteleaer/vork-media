@@ -187,6 +187,13 @@ object Media {
     private fun prefs() = context.getSharedPreferences("media", Context.MODE_PRIVATE)
 
     /** Where plays are written in vØrk storage: a library the user chose, or null for this device only. */
+    /** The subtitle language last picked in the player ("" for none), else the device's. */
+    var subtitleLanguage: String?
+        get() = prefs().getString("subtitleLanguage", null)
+        set(v) {
+            prefs().edit().putString("subtitleLanguage", v).apply()
+        }
+
     var stateLibrary: String?
         get() = prefs().getString("stateLibrary", null)
         set(v) {

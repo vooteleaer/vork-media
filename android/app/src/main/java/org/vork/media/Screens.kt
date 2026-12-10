@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package org.vork.media
 
 import android.graphics.Bitmap
@@ -8,6 +10,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -231,14 +236,26 @@ fun Details(id: String, go: (Screen) -> Unit) {
 
 @Composable
 private fun Header(item: Item, content: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(24.dp)) {
-        Picture(item.image, item.kind, 600, Modifier.width(if (item.kind.tall) 200.dp else 240.dp).aspectRatio(if (item.kind.tall) 2f / 3f else 1f).clip(RoundedCornerShape(10.dp)))
-        Column(Modifier.padding(start = 24.dp).weight(1f)) {
+    // Side by side on a TV or a tablet; the picture above the text on a phone held upright.
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val narrow = maxWidth < 600.dp
+        val picture = @Composable { w: androidx.compose.ui.unit.Dp ->
+            Picture(item.image, item.kind, 600, Modifier.width(w).aspectRatio(if (item.kind.tall) 2f / 3f else 1f).clip(RoundedCornerShape(10.dp)))
+        }
+        val text = @Composable {
             Text(item.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             val sub = item.subtitle
             if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(16.dp))
             content()
+        }
+        if (narrow) Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            picture(if (item.kind.tall) 160.dp else 200.dp)
+            Spacer(Modifier.height(16.dp))
+            text()
+        } else Row(Modifier.fillMaxWidth().padding(24.dp)) {
+            picture(if (item.kind.tall) 200.dp else 240.dp)
+            Column(Modifier.padding(start = 24.dp).weight(1f)) { text() }
         }
     }
 }
@@ -267,7 +284,7 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Header(item) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (play != null && play.resumable) {
                         Button(onClick = { PlayerActivity.play(context, item) }, Modifier.focusRequester(focus)) {
                             Icon(Icons.Filled.PlayArrow, null)
@@ -285,12 +302,12 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DownloadButton(item)
                     val played = play?.played == true
                     OutlinedButton(onClick = { Media.markPlayed(item, !played) }) {
                         Icon(Icons.Filled.CheckCircle, null)
-                        Text(if (played) " Not played" else " Played")
+                        Text(if (played) " Mark unplayed" else " Mark played")
                     }
                 }
                 if (Downloads.error.isNotEmpty()) Text(Downloads.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -298,7 +315,7 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
                 val f = item.file
                 if (item.subtitles.isNotEmpty()) Text("Subtitles: " + item.subtitles.joinToString(", ") { it.label }, style = MaterialTheme.typography.bodyMedium)
                 if (f != null) Text(
-                    "${f.container.uppercase()} · ${"%.1f".format(f.size / 1e9)} GB · ${f.ns}",
+                    "${f.container.uppercase()} · ${size(f.size)} · ${f.ns}",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (item.kind == Kind.EPISODE && item.seriesId != null) {
@@ -323,12 +340,17 @@ private fun SeriesDetails(item: Item, go: (Screen) -> Unit) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Header(series) {
+                val first = Media.episodesOf(series.id).firstOrNull()
                 if (next != null) Button(onClick = { PlayerActivity.play(context, next) }, Modifier.focusRequester(focus)) {
                     Icon(Icons.Filled.PlayArrow, null)
                     Text(" " + (if (Media.plays[next.id]?.resumable == true) "Resume" else "Play") + " S%02dE%02d".format(next.parentIndex ?: 0, next.index ?: 0))
+                } else if (first != null) Button(onClick = { PlayerActivity.play(context, first, from = 0) }, Modifier.focusRequester(focus)) {
+                    // All seen: once more from the first episode.
+                    Icon(Icons.Filled.Replay, null)
+                    Text(" Watch again from S%02dE%02d".format(first.parentIndex ?: 0, first.index ?: 0))
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DownloadButton(series)
                 }
             }
@@ -374,7 +396,7 @@ private fun AlbumDetails(item: Item) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Header(item) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { tracks.firstOrNull()?.let { PlayerActivity.play(context, it, 0, tracks) } }, Modifier.focusRequester(focus)) {
                         Icon(Icons.Filled.PlayArrow, null)
                         Text(" Play")
@@ -385,7 +407,8 @@ private fun AlbumDetails(item: Item) {
                     }
                     DownloadButton(item)
                 }
-                Text("${tracks.size} songs · ${duration(tracks.sumOf { it.durationMs ?: 0 } / 1000)}", Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val total = tracks.sumOf { it.durationMs ?: 0 } / 1000
+                Text("${tracks.size} songs" + (if (total > 0) " · ${duration(total)}" else ""), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         items(tracks, key = { it.id }) { t ->
@@ -460,4 +483,11 @@ private fun ChoiceRow(text: String, selected: Boolean, onClick: () -> Unit) {
         RadioButton(selected = selected, onClick = onClick)
         Text(text)
     }
+}
+
+/** A file's size the way people say it: 700 MB, 4.2 GB. */
+fun size(bytes: Long): String = when {
+    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
+    bytes >= 1_000_000 -> "%.0f MB".format(bytes / 1e6)
+    else -> "%.0f KB".format(bytes / 1e3)
 }
