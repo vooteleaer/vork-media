@@ -318,6 +318,8 @@ object Media {
      * storage too when `flush` (playing paused, stopped or ended).
      */
     fun played(item: Item, positionMs: Long, durationMs: Long, ended: Boolean, flush: Boolean) {
+        // A song is heard again from its start: keeping where each stopped would only fill the library's history.
+        if (item.kind == Kind.TRACK) return
         val had = plays[item.id]
         val dur = if (durationMs > 0) durationMs else item.durationMs ?: 0
         val finished = ended || (dur > 0 && positionMs >= dur * 0.92) || (item.kind.video && dur > 0 && positionMs >= dur - 120_000 && dur > 600_000)

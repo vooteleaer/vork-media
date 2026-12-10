@@ -2,6 +2,8 @@
 
 package org.vork.media
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.composed
 import android.graphics.Bitmap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
@@ -146,7 +148,7 @@ private fun RowOf(title: String, items: List<Item>, go: (Screen) -> Unit, all: S
     if (items.isEmpty()) return
     Row(Modifier.padding(start = 24.dp, top = 20.dp, end = 24.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-        if (all != null) OutlinedButton(onClick = { go(all) }) { Text("All ${items.size}") }
+        if (all != null) OutlinedButton(onClick = { go(all) }, Modifier.focusRing()) { Text("All ${items.size}") }
     }
     LazyRow(contentPadding = PaddingValues(horizontal = 18.dp)) {
         items(items.take(40), key = { it.id }) { item ->
@@ -167,10 +169,10 @@ fun Home(go: (Screen) -> Unit) {
         item {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, top = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("vØrk Media", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                IconButton(onClick = { PlayerActivity.nowPlaying(context) }) { Icon(Icons.Filled.Headphones, "Now playing") }
-                IconButton(onClick = { go(Screen.Downloaded) }) { Icon(Icons.Filled.Download, "Downloads") }
-                IconButton(onClick = { scope.launch { Media.load() } }) { Icon(Icons.Filled.Refresh, "Read again") }
-                IconButton(onClick = { go(Screen.Settings) }) { Icon(Icons.Filled.Settings, "Settings") }
+                IconButton(onClick = { PlayerActivity.nowPlaying(context) }, Modifier.focusRing()) { Icon(Icons.Filled.Headphones, "Now playing") }
+                IconButton(onClick = { go(Screen.Downloaded) }, Modifier.focusRing()) { Icon(Icons.Filled.Download, "Downloads") }
+                IconButton(onClick = { scope.launch { Media.load() } }, Modifier.focusRing()) { Icon(Icons.Filled.Refresh, "Read again") }
+                IconButton(onClick = { go(Screen.Settings) }, Modifier.focusRing()) { Icon(Icons.Filled.Settings, "Settings") }
             }
             if (Media.error.isNotEmpty()) Text(Media.error, Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
@@ -198,7 +200,11 @@ fun Home(go: (Screen) -> Unit) {
             )
         }
     }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    // The remote starts on the first card, once there are cards.
+    LaunchedEffect(Media.loaded) {
+        kotlinx.coroutines.delay(100)
+        runCatching { first.requestFocus() }
+    }
 }
 
 @Composable
@@ -264,15 +270,15 @@ private fun Header(item: Item, content: @Composable () -> Unit) {
 private fun DownloadButton(item: Item) {
     val state = Downloads.state(item)
     when {
-        state == null -> OutlinedButton(onClick = { Downloads.download(item) }) {
+        state == null -> OutlinedButton(onClick = { Downloads.download(item) }, Modifier.focusRing()) {
             Icon(Icons.Filled.Download, null)
             Text(" Download")
         }
-        state >= 1f -> OutlinedButton(onClick = { Downloads.remove(item) }) {
+        state >= 1f -> OutlinedButton(onClick = { Downloads.remove(item) }, Modifier.focusRing()) {
             Icon(Icons.Filled.Delete, null)
             Text(" Remove download")
         }
-        else -> OutlinedButton(onClick = { Downloads.remove(item) }) { Text("Downloading ${(state * 100).toInt()} % · Stop") }
+        else -> OutlinedButton(onClick = { Downloads.remove(item) }, Modifier.focusRing()) { Text("Downloading ${(state * 100).toInt()} % · Stop") }
     }
 }
 
@@ -286,16 +292,16 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
             Header(item) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (play != null && play.resumable) {
-                        Button(onClick = { PlayerActivity.play(context, item) }, Modifier.focusRequester(focus)) {
+                        Button(onClick = { PlayerActivity.play(context, item) }, Modifier.focusRing().focusRequester(focus)) {
                             Icon(Icons.Filled.PlayArrow, null)
                             Text(" Resume from ${duration(play.positionMs / 1000)}")
                         }
-                        OutlinedButton(onClick = { PlayerActivity.play(context, item, from = 0) }) {
+                        OutlinedButton(onClick = { PlayerActivity.play(context, item, from = 0) }, Modifier.focusRing()) {
                             Icon(Icons.Filled.Replay, null)
                             Text(" From the start")
                         }
                     } else {
-                        Button(onClick = { PlayerActivity.play(context, item, from = 0) }, Modifier.focusRequester(focus)) {
+                        Button(onClick = { PlayerActivity.play(context, item, from = 0) }, Modifier.focusRing().focusRequester(focus)) {
                             Icon(Icons.Filled.PlayArrow, null)
                             Text(" Play")
                         }
@@ -305,7 +311,7 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DownloadButton(item)
                     val played = play?.played == true
-                    OutlinedButton(onClick = { Media.markPlayed(item, !played) }) {
+                    OutlinedButton(onClick = { Media.markPlayed(item, !played) }, Modifier.focusRing()) {
                         Icon(Icons.Filled.CheckCircle, null)
                         Text(if (played) " Mark unplayed" else " Mark played")
                     }
@@ -320,7 +326,7 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
                 )
                 if (item.kind == Kind.EPISODE && item.seriesId != null) {
                     Spacer(Modifier.height(12.dp))
-                    OutlinedButton(onClick = { go(Screen.Details(item.seriesId)) }) { Text("All of ${item.seriesName}") }
+                    OutlinedButton(onClick = { go(Screen.Details(item.seriesId)) }, Modifier.focusRing()) { Text("All of ${item.seriesName}") }
                 }
             }
         }
@@ -341,10 +347,10 @@ private fun SeriesDetails(item: Item, go: (Screen) -> Unit) {
         item {
             Header(series) {
                 val first = Media.episodesOf(series.id).firstOrNull()
-                if (next != null) Button(onClick = { PlayerActivity.play(context, next) }, Modifier.focusRequester(focus)) {
+                if (next != null) Button(onClick = { PlayerActivity.play(context, next) }, Modifier.focusRing().focusRequester(focus)) {
                     Icon(Icons.Filled.PlayArrow, null)
                     Text(" " + (if (Media.plays[next.id]?.resumable == true) "Resume" else "Play") + " S%02dE%02d".format(next.parentIndex ?: 0, next.index ?: 0))
-                } else if (first != null) Button(onClick = { PlayerActivity.play(context, first, from = 0) }, Modifier.focusRequester(focus)) {
+                } else if (first != null) Button(onClick = { PlayerActivity.play(context, first, from = 0) }, Modifier.focusRing().focusRequester(focus)) {
                     // All seen: once more from the first episode.
                     Icon(Icons.Filled.Replay, null)
                     Text(" Watch again from S%02dE%02d".format(first.parentIndex ?: 0, first.index ?: 0))
@@ -397,11 +403,11 @@ private fun AlbumDetails(item: Item) {
         item {
             Header(item) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { tracks.firstOrNull()?.let { PlayerActivity.play(context, it, 0, tracks) } }, Modifier.focusRequester(focus)) {
+                    Button(onClick = { tracks.firstOrNull()?.let { PlayerActivity.play(context, it, 0, tracks) } }, Modifier.focusRing().focusRequester(focus)) {
                         Icon(Icons.Filled.PlayArrow, null)
                         Text(" Play")
                     }
-                    OutlinedButton(onClick = { val s = tracks.shuffled(); s.firstOrNull()?.let { PlayerActivity.play(context, it, 0, s) } }) {
+                    OutlinedButton(onClick = { val s = tracks.shuffled(); s.firstOrNull()?.let { PlayerActivity.play(context, it, 0, s) } }, Modifier.focusRing()) {
                         Icon(Icons.Filled.Shuffle, null)
                         Text(" Shuffle")
                     }
@@ -490,4 +496,11 @@ fun size(bytes: Long): String = when {
     bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
     bytes >= 1_000_000 -> "%.0f MB".format(bytes / 1e6)
     else -> "%.0f KB".format(bytes / 1e3)
+}
+
+/** A ring around what the remote is on: a TV has no pointer, and a button's own focus shade is faint. */
+fun Modifier.focusRing(): Modifier = composed {
+    var focused by remember { mutableStateOf(false) }
+    onFocusChanged { focused = it.hasFocus }
+        .border(3.dp, if (focused) Color.White else Color.Transparent, CircleShape)
 }
