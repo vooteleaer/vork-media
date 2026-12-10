@@ -59,6 +59,15 @@ pub struct File {
     pub mime: Option<String>,
 }
 
+/// A picture for an item: an image record's small block (`thumb`, storage
+/// ADR-0026; the content itself when it has none) and its whole content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub ns: String,
+    pub thumb: String,
+    pub full: String,
+}
+
 /// A subtitle file beside a video.
 #[derive(Debug, Clone)]
 pub struct Subtitle {
@@ -90,6 +99,11 @@ pub struct Item {
     pub file: Option<File>,
     pub subtitles: Vec<Subtitle>,
     pub children: Vec<Guid>,
+    /// Its poster or cover: `poster.jpg`, `folder.jpg`, `cover.jpg`, … in its
+    /// folder (Jellyfin's and Kodi's names), or `<video>-poster.jpg`.
+    pub image: Option<Image>,
+    /// A wide picture behind it: `fanart.jpg`, `backdrop.jpg`, …
+    pub backdrop: Option<Image>,
 }
 
 #[derive(Default)]
@@ -103,6 +117,10 @@ const VIDEO: &[&str] = &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts"
 const AUDIO: &[&str] = &["mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "wma", "alac", "aiff", "ape", "wv"];
 const BOOK_AUDIO: &[&str] = &["m4b"];
 const SUBTITLE: &[&str] = &["srt", "vtt", "ass", "ssa", "sub"];
+const IMAGE: &[&str] = &["jpg", "jpeg", "png", "webp"];
+/// A folder's poster, the first preferred.
+const POSTER: &[&str] = &["poster", "folder", "cover", "movie", "show", "front", "albumart", "default"];
+const BACKDROP: &[&str] = &["fanart", "backdrop", "background", "art"];
 
 /// A stable ID for a folder-like item: from its kind and name.
 pub fn made_id(kind: &str, key: &str) -> Guid {
@@ -191,6 +209,10 @@ impl Catalog {
         let mut c = Catalog::default();
         let mut subs: Vec<(String, String, Subtitle)> = Vec::new(); // (folder, stem, sub)
         let mut videos_by_folder: HashMap<String, Vec<Guid>> = HashMap::new();
+        // Pictures by folder (lowercased stem → picture), and the folder each
+        // item made from a folder stands for.
+        let mut images: HashMap<String, Vec<(String, Image)>> = HashMap::new();
+        let mut folder_of: HashMap<Guid, String> = HashMap::new();
         for (ns, records) in libraries {
             for r in records {
                 let Some(path) = attr_str(r, "path") else { continue };
@@ -208,7 +230,14 @@ impl Catalog {
                 let ticks = attr_num(r, "duration").map(|s| (s * 10_000_000.0) as i64);
                 let top = dirs.first().map(|d| d.to_lowercase()).unwrap_or_default();
                 let folder = dirs.join("/");
-                if SUBTITLE.contains(&ext.as_str()) {
+                if IMAGE.contains(&ext.as_str()) {
+                    let thumb = match attr(r, "block:thumb") {
+                        Some(AttrValue::Int(i)) if *i > 0 => r.blocks.get(*i as usize).cloned(),
+                        _ => None,
+                    };
+                    let image = Image { ns: ns.clone(), thumb: thumb.unwrap_or_else(|| cap.clone()), full: cap.clone() };
+                    images.entry(folder.to_lowercase()).or_default().push((stem.to_lowercase(), image));
+                } else if SUBTITLE.contains(&ext.as_str()) {
                     // `Film.et.srt`, `Film.et.sdh.srt`, `Film.en.forced.srt`
                     let mut parts: Vec<&str> = stem.split('.').collect();
                     let mut language = None;
@@ -233,6 +262,7 @@ impl Catalog {
                     let mut item = c.file_item(id, Kind::AudioBook, attr_str(r, "audio.album").unwrap_or(title), view, file, ticks);
                     item.year = year.or_else(|| attr_num(r, "audio.year").map(|y| y as i32));
                     item.artist = author.map(|a| (made_id("person", &a), a));
+                    folder_of.insert(id, folder.clone());
                     c.insert_under(item, view);
                 } else if AUDIO.contains(&ext.as_str()) {
                     let view = c.view(ViewKind::Music);
@@ -244,6 +274,7 @@ impl Catalog {
                     let (album_title, album_year) = p.title_year(&album_name);
                     let artist_id = c.folder(Kind::MusicArtist, &artist, &artist, view, view);
                     let album_id = c.folder(Kind::MusicAlbum, &format!("{artist}/{album_title}"), &album_title, artist_id, view);
+                    folder_of.entry(album_id).or_insert_with(|| folder.clone());
                     if let Some(a) = c.items.get_mut(&album_id) {
                         a.year = a.year.or(album_year).or_else(|| attr_num(r, "audio.year").map(|y| y as i32));
                         a.artist = Some((artist_id, artist.clone()));
@@ -265,17 +296,21 @@ impl Catalog {
                         let season_no: i32 = ep[1].parse().unwrap_or(1);
                         let episode_no: i32 = ep[2].parse().unwrap_or(0);
                         // The series is the folder above `Season N`/`Specials`, else the file's folder.
-                        let series_dir = match dirs.iter().rposition(|d| p.season_dir.is_match(d)) {
-                            Some(i) if i > 0 => dirs[i - 1],
-                            _ => dirs.last().copied().unwrap_or(&stem),
+                        let (series_dir, series_folder) = match dirs.iter().rposition(|d| p.season_dir.is_match(d)) {
+                            Some(i) if i > 0 => (dirs[i - 1], dirs[..i].join("/")),
+                            _ => (dirs.last().copied().unwrap_or(&stem), folder.clone()),
                         };
                         let (series_name, series_year) = p.title_year(series_dir);
                         let series_id = c.folder(Kind::Series, &series_name, &series_name, view, view);
+                        folder_of.entry(series_id).or_insert(series_folder);
                         if let Some(s) = c.items.get_mut(&series_id) {
                             s.year = s.year.or(series_year);
                         }
                         let season_name = if season_no == 0 { "Specials".to_string() } else { format!("Season {season_no}") };
                         let season_id = c.folder(Kind::Season, &format!("{series_name}/{season_no}"), &season_name, series_id, view);
+                        if dirs.last().is_some_and(|d| p.season_dir.is_match(d)) {
+                            folder_of.entry(season_id).or_insert_with(|| folder.clone());
+                        }
                         if let Some(s) = c.items.get_mut(&season_id) {
                             s.index = Some(season_no);
                             s.series = Some((series_id, series_name.clone()));
@@ -301,6 +336,10 @@ impl Catalog {
                         let (title, year) = p.title_year(name_from);
                         let mut item = c.file_item(id, Kind::Movie, title, view, file, ticks);
                         item.year = year;
+                        // A film alone in its folder: the folder's pictures are its own.
+                        if dirs.len() >= 2 {
+                            folder_of.insert(id, folder.clone());
+                        }
                         c.insert_under(item, view);
                         videos_by_folder.entry(folder).or_default().push(id);
                     }
@@ -322,6 +361,37 @@ impl Catalog {
         }
         for it in c.items.values_mut() {
             it.subtitles.sort_by(|a, b| a.language.cmp(&b.language));
+            // `<video>-poster.jpg`, `<video>-thumb.jpg` or `<video>.jpg` beside a video.
+            if let Some(f) = &it.file {
+                let (dirs, _, stem, _) = split_name(&f.path);
+                let stem = stem.to_lowercase();
+                if let Some(list) = images.get(&dirs.join("/").to_lowercase()) {
+                    let own = [format!("{stem}-poster"), format!("{stem}-thumb"), stem.clone()];
+                    it.image = own.iter().find_map(|n| list.iter().find(|(s, _)| s == n)).map(|(_, i)| i.clone());
+                    it.backdrop = list.iter().find(|(s, _)| *s == format!("{stem}-fanart")).map(|(_, i)| i.clone());
+                }
+            }
+            if let Some(list) = folder_of.get(&it.id).and_then(|f| images.get(&f.to_lowercase())) {
+                let pick = |names: &[&str]| names.iter().find_map(|n| list.iter().find(|(s, _)| s == n)).map(|(_, i)| i.clone());
+                it.image = it.image.take().or_else(|| pick(POSTER));
+                it.backdrop = it.backdrop.take().or_else(|| pick(BACKDROP));
+            }
+        }
+        // A season without its own poster shows its series'; an episode, its season's.
+        let ids: Vec<Guid> = c.items.keys().copied().collect();
+        for kind in [Kind::Season, Kind::Episode] {
+            for id in &ids {
+                let it = &c.items[id];
+                if it.kind != kind || it.image.is_some() {
+                    continue;
+                }
+                let from = it.parent.and_then(|p| c.items.get(&p)).map(|p| (p.image.clone(), p.backdrop.clone()));
+                if let Some((image, backdrop)) = from {
+                    let it = c.items.get_mut(id).unwrap();
+                    it.image = image;
+                    it.backdrop = it.backdrop.take().or(backdrop);
+                }
+            }
         }
         let order = [ViewKind::Movies, ViewKind::Shows, ViewKind::Music, ViewKind::Books];
         c.views.sort_by_key(|v| match c.items.get(v).map(|i| i.kind) {
@@ -413,6 +483,8 @@ fn blank(id: Guid, kind: Kind, name: String, parent: Option<Guid>, view: Guid) -
         file: None,
         subtitles: Vec::new(),
         children: Vec::new(),
+        image: None,
+        backdrop: None,
     }
 }
 
@@ -435,6 +507,9 @@ mod tests {
             rec(4, "/Series/Mr. Bean/Specials/Mr. Bean - S00E08 - Bean Bluray-1080p.mp4", &[]),
             rec(5, "/Music/Aphex Twin/Selected Ambient Works 85–92 (1992)/01 Xtal.flac", &[]),
             rec(6, "/Books/Richard Ayoade/The Grip of Film/Richard Ayoade - The Grip of Film.m4b", &[]),
+            rec(7, "/Movies/Society of the Snow (2023)/poster.jpg", &[]),
+            rec(8, "/Series/Mr. Bean/folder.jpg", &[]),
+            rec(9, "/Series/Mr. Bean/fanart.png", &[]),
         ];
         let c = Catalog::build(&[("t".into(), records)]);
         let film = &c.items[&format!("{:032x}", 1).parse().unwrap()];
@@ -453,6 +528,11 @@ mod tests {
         assert_eq!(track.artist.as_ref().unwrap().1, "Aphex Twin");
         let book = &c.items[&format!("{:032x}", 6).parse().unwrap()];
         assert_eq!((book.kind, book.name.as_str()), (Kind::AudioBook, "The Grip of Film"));
+        assert_eq!(film.image.as_ref().map(|i| i.full.as_str()), Some("cap7"));
+        assert_eq!(ep.image.as_ref().map(|i| i.full.as_str()), Some("cap8"), "an episode shows its series' poster");
+        assert_eq!(ep.backdrop.as_ref().map(|i| i.full.as_str()), Some("cap9"));
+        assert_eq!(c.items[&ep.series.as_ref().unwrap().0].image.as_ref().map(|i| i.full.as_str()), Some("cap8"));
+        assert!(c.items.values().all(|i| i.kind != Kind::Movie || i.name != "poster"), "pictures aren't films");
         assert_eq!(c.views.len(), 4);
         assert_eq!(c.items[&c.views[0]].name, "Movies");
     }

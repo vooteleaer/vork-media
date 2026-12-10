@@ -16,7 +16,7 @@ use vork_jellyfin::operation::Router;
 use vork_jellyfin::{Guid, API_VERSION, OPERATIONS};
 
 mod api;
-mod catalog;
+use vork_media_core::catalog;
 mod socket;
 mod state;
 mod transcode;

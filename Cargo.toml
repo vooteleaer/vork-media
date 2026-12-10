@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/vork-jellyfin", "crates/vork-media"]
+members = ["crates/vork-jellyfin", "crates/vork-media-core", "crates/vork-media"]
 
 [workspace.package]
 version = "0.1.0"

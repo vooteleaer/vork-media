@@ -1,0 +1,16 @@
+[package]
+name = "vork-media-core"
+description = "What vØrk storage libraries hold as media (films, series, music, audiobooks), how far each was played, and reading it through libvork"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libvork = { path = "../../../vork-storage/crates/libvork" }
+# Item IDs: the server answers Jellyfin's clients with them.
+vork-jellyfin = { path = "../vork-jellyfin" }
+regex = "1"
+sha2 = "0.10"
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
