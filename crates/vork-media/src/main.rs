@@ -275,8 +275,15 @@ async fn follow(app: Arc<App>, ns: String) {
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
-    let agent = if path.ends_with(".m3u8") {
-        req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(|a| format!(" [{a}]")).unwrap_or_default()
+    let agent = if path.ends_with(".m3u8") || path.ends_with(".ts") {
+        // Which variant: its size, bitrate and codec (not the token).
+        let q = req.uri().query().unwrap_or("");
+        let variant: Vec<&str> = q
+            .split('&')
+            .filter(|p| ["MaxHeight=", "VideoBitrate=", "VideoCodec="].iter().any(|k| p.len() > k.len() && p[..k.len()].eq_ignore_ascii_case(k)))
+            .collect();
+        let ua = if path.ends_with(".m3u8") { req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()) } else { None };
+        format!(" {{{}}}{}", variant.join(" "), ua.map(|a| format!(" [{a}]")).unwrap_or_default())
     } else {
         String::new()
     };

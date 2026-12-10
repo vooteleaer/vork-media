@@ -172,6 +172,8 @@ pub async fn answer(app: Arc<App>, m: Matched, req: Request) -> Response {
                 let _ = getrandom::fill(&mut sid);
                 let sid = Guid(sid).to_string();
                 let body = if m.op.method == "POST" { body_json(req).await.unwrap_or(Value::Null) } else { Value::Null };
+                // The last request kept, to see what clients ask for.
+                let _ = std::fs::write(app.config.data.join("last-playbackinfo.json"), serde_json::to_vec_pretty(&body).unwrap_or_default());
                 let probe = if matches!(it.kind, Kind::Movie | Kind::Episode) { app.transcoder.probe(&app, it).await } else { None };
                 let play = Play {
                     body: &body,
@@ -726,23 +728,24 @@ fn media_source(app: &App, it: &Item, probe: Option<&Probe>, play: Option<&Play>
     if let (Some(d), Some(p), Some(play)) = (&decision, probe, play) {
         ms.default_audio_stream_index = d.audio.or(ms.default_audio_stream_index);
         if !d.direct {
-            let params = transcode::Params::for_limit(it.id, p, d.max_bitrate, d.audio);
+            let params = transcode::Params::for_limit(it.id, p, d.max_bitrate, d.audio, d.hevc);
             ms.supports_direct_play = false;
             ms.supports_direct_stream = false;
             ms.transcoding_sub_protocol = MediaStreamProtocol::Hls;
             ms.transcoding_container = Some("ts".into());
             ms.transcoding_url = Some(format!(
-                "/videos/{id}/master.m3u8?MediaSourceId={id}&PlaySessionId={sid}&api_key={tok}&VideoCodec=h264&AudioCodec=aac&VideoBitrate={vb}&AudioBitrate={ab}&MaxHeight={h}{audio}&SegmentContainer=ts&TranscodeReasons={reasons}",
+                "/videos/{id}/master.m3u8?MediaSourceId={id}&PlaySessionId={sid}&api_key={tok}&VideoCodec={codec}&AudioCodec=aac&VideoBitrate={vb}&AudioBitrate={ab}&MaxHeight={h}{audio}&SegmentContainer=ts&TranscodeReasons={reasons}",
                 id = it.id,
                 sid = play.session,
                 tok = play.token,
                 vb = params.video_bitrate,
+                codec = params.codec(),
                 ab = transcode::AUDIO_BITRATE,
                 h = params.height,
                 audio = d.audio.map(|a| format!("&AudioStreamIndex={a}")).unwrap_or_default(),
                 reasons = d.reasons.join(","),
             ));
-            eprintln!("play {}: transcode to {}p ({})", it.name, params.height, d.reasons.join(","));
+            eprintln!("play {}: transcode to {} {}p ({})", it.name, params.codec(), params.height, d.reasons.join(","));
         }
     }
     let _ = app;
@@ -757,7 +760,8 @@ async fn hls(app: &Arc<App>, it: &Item, m: &Matched, q: &Query, raw_query: &str)
     let get = |k: &str| q.get(k);
     let params = transcode::Params::from_query(it.id, &get).unwrap_or_else(|| {
         let max = q.get("MaxStreamingBitrate").or_else(|| q.get("VideoBitrate")).and_then(|b| b.parse().ok()).unwrap_or(u64::MAX);
-        transcode::Params::for_limit(it.id, &probe, max, q.int("AudioStreamIndex"))
+        let hevc = q.get("VideoCodec").is_some_and(|c| c.to_ascii_lowercase().starts_with("hevc"));
+        transcode::Params::for_limit(it.id, &probe, max, q.int("AudioStreamIndex"), hevc)
     });
     const M3U8: &str = "application/vnd.apple.mpegurl";
     match m.op.id {

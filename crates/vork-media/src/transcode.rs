@@ -25,8 +25,10 @@ use vork_jellyfin::Guid;
 use crate::catalog::Item;
 use crate::App;
 
-/// The lower variants of an adaptive stream: height, video bitrate.
-const RUNGS: [(i32, u64); 3] = [(720, 3_000_000), (480, 1_400_000), (360, 700_000)];
+/// The ladders of adaptive streams, best first: height, video bitrate.
+const H264_RUNGS: [(i32, u64); 4] = [(1080, 6_000_000), (720, 3_000_000), (480, 1_400_000), (360, 700_000)];
+/// HEVC: about two thirds of H.264's bitrate for the same picture; 4K too.
+const HEVC_RUNGS: [(i32, u64); 5] = [(2160, 14_000_000), (1080, 4_000_000), (720, 2_000_000), (480, 1_000_000), (360, 500_000)];
 
 /// Segment length in seconds.
 pub const SEGMENT: f64 = 6.0;
@@ -162,6 +164,8 @@ pub struct Decision {
     pub reasons: Vec<&'static str>,
     pub max_bitrate: u64,
     pub audio: Option<i32>,
+    /// The client takes HEVC in a transcode (its TranscodingProfiles say so).
+    pub hevc: bool,
 }
 
 /// The name a client profile uses for a container (file extension).
@@ -202,7 +206,18 @@ pub fn decide(probe: &Probe, container: &str, body: &Value, max_query: Option<u6
     let audio = audio_index
         .and_then(|i| probe.audio.iter().find(|a| a.index == i))
         .or(probe.default_audio());
-    let mut d = Decision { direct: true, reasons: Vec::new(), max_bitrate, audio: audio.map(|a| a.index) };
+    let hevc = get_ci(body, "DeviceProfile")
+        .and_then(|p| get_ci(p, "TranscodingProfiles"))
+        .and_then(|v| v.as_array())
+        .is_some_and(|ps| {
+            ps.iter().any(|p| {
+                let kind = get_ci(p, "Type").and_then(|t| t.as_str()) == Some("Video");
+                let container = list(get_ci(p, "Container"));
+                let ts = container.is_empty() || container.iter().any(|c| c == "ts" || c == "mpegts");
+                kind && ts && list(get_ci(p, "VideoCodec")).iter().any(|c| c == "hevc" || c == "h265")
+            })
+        });
+    let mut d = Decision { direct: true, reasons: Vec::new(), max_bitrate, audio: audio.map(|a| a.index), hevc };
     let Some(video) = &probe.video else {
         return d; // audio: played as it is
     };
@@ -252,42 +267,55 @@ pub struct Params {
     pub height: i32,
     pub video_bitrate: u64,
     pub audio: Option<i32>,
+    /// HEVC rather than H.264.
+    pub hevc: bool,
+}
+
+/// A height an encoder takes as it is: AMD's HEVC encoder pads to 16 rows
+/// and doesn't say so (1080 came out as 1088), so HEVC heights are
+/// multiples of 16.
+fn align(h: i32, hevc: bool) -> i32 {
+    if hevc {
+        h & !15
+    } else {
+        h & !1
+    }
 }
 
 impl Params {
-    /// The size and bitrate for a client's limit: under it with the audio,
-    /// never above the source.
-    pub fn for_limit(item: Guid, probe: &Probe, max_bitrate: u64, audio: Option<i32>) -> Params {
-        let source_h = probe.video.as_ref().map(|v| v.height).unwrap_or(1080).max(240);
-        let budget = max_bitrate.saturating_sub(AUDIO_BITRATE).min(40_000_000);
-        let height = match budget {
-            b if b >= 5_000_000 => 1080,
-            b if b >= 3_500_000 => 720,
-            b if b >= 1_500_000 => 480,
-            _ => 360,
+    fn rungs(hevc: bool) -> &'static [(i32, u64)] {
+        if hevc {
+            &HEVC_RUNGS
+        } else {
+            &H264_RUNGS
         }
-        .min(source_h);
-        let ceiling = match height {
-            h if h > 720 => 6_000_000,
-            h if h > 480 => 4_000_000,
-            h if h > 360 => 2_500_000,
-            _ => 1_000_000,
-        };
+    }
+
+    /// The best variant under a client's limit (with the audio): the
+    /// highest rung it carries, never above the source's size or bitrate.
+    pub fn for_limit(item: Guid, probe: &Probe, max_bitrate: u64, audio: Option<i32>, hevc: bool) -> Params {
+        let source_h = probe.video.as_ref().map(|v| v.height).unwrap_or(1080).max(240);
+        let budget = max_bitrate.saturating_sub(AUDIO_BITRATE).min(60_000_000);
+        let rungs = Params::rungs(hevc);
+        // A rung needs its source to be at least as big as the rung below it.
+        let usable = |i: usize| i + 1 == rungs.len() || rungs[i + 1].0 < source_h;
+        let (h, vb) = (0..rungs.len())
+            .find(|&i| usable(i) && rungs[i].1 * 4 / 5 <= budget)
+            .map(|i| rungs[i])
+            .unwrap_or(*rungs.last().unwrap());
         let source = probe.bitrate.unwrap_or(u64::MAX);
-        let video_bitrate = budget.min(ceiling).min(source).max(400_000);
-        Params { item, height: height & !1, video_bitrate, audio }
+        let video_bitrate = budget.min(vb).min(source).max(300_000);
+        Params { item, height: align(h.min(source_h), hevc), video_bitrate, audio, hevc }
     }
 
     /// The variants of an adaptive stream, best first: the one for the
-    /// client's limit, then each lower rung of the ladder (never above the
-    /// source's size).
-    pub fn ladder(top: &Params, probe: &Probe) -> Vec<Params> {
-        let source_h = probe.video.as_ref().map(|v| v.height).unwrap_or(1080);
+    /// client's limit, then each lower rung of the ladder.
+    pub fn ladder(top: &Params, _probe: &Probe) -> Vec<Params> {
         let mut out = vec![top.clone()];
-        for (h, vb) in RUNGS {
+        for &(h, vb) in Params::rungs(top.hevc) {
             let last = out.last().unwrap();
-            if h < last.height && vb < last.video_bitrate && h <= source_h.max(360) {
-                out.push(Params { item: top.item, height: h, video_bitrate: vb, audio: top.audio });
+            if h < last.height && vb < last.video_bitrate {
+                out.push(Params { item: top.item, height: align(h, top.hevc), video_bitrate: vb, audio: top.audio, hevc: top.hevc });
             }
         }
         out
@@ -299,7 +327,35 @@ impl Params {
             height: q("MaxHeight")?.parse().ok()?,
             video_bitrate: q("VideoBitrate")?.parse().ok()?,
             audio: q("AudioStreamIndex").and_then(|a| a.parse().ok()),
+            hevc: q("VideoCodec").is_some_and(|c| {
+                let first = c.split(',').next().unwrap_or("").to_ascii_lowercase();
+                first == "hevc" || first == "h265"
+            }),
         })
+    }
+
+    pub fn codec(&self) -> &'static str {
+        if self.hevc {
+            "hevc"
+        } else {
+            "h264"
+        }
+    }
+
+    /// The RFC 6381 codec string of the video, for the master playlist.
+    pub fn codecs(&self) -> String {
+        if self.hevc {
+            let level = match self.height {
+                h if h > 1080 => 150,
+                h if h > 720 => 123,
+                h if h > 480 => 93,
+                _ => 90,
+            };
+            format!("hvc1.1.6.L{level}.B0")
+        } else {
+            let level = if self.height > 720 { "640029" } else if self.height > 480 { "64001f" } else { "64001e" };
+            format!("avc1.{level}")
+        }
     }
 
     pub fn width(&self, probe: &Probe) -> i32 {
@@ -419,7 +475,7 @@ impl Transcoder {
     pub async fn segment(&self, app: &App, probe: &Probe, session: &str, params: Params, n: i64) -> Result<PathBuf, String> {
         // A job per variant: a player switching between them leaves the
         // other one paused (it is ahead) until it idles out.
-        let key = format!("{session}/{}p{}", params.height, params.video_bitrate / 1000);
+        let key = format!("{session}/{}{}p{}", params.codec(), params.height, params.video_bitrate / 1000);
         let prefix = format!("{session}/");
         let session = key.as_str();
         {
@@ -529,10 +585,17 @@ impl Transcoder {
         }
         let (h, vb) = (p.height, p.video_bitrate);
         match mode {
-            Mode::Vaapi => args.extend(["-vf".into(), format!("scale_vaapi=w=-2:h={h}:format=nv12"), "-c:v".into(), "h264_vaapi".into()]),
-            Mode::VaapiUpload => {
-                args.extend(["-vf".into(), format!("format=nv12,hwupload,scale_vaapi=w=-2:h={h}"), "-c:v".into(), "h264_vaapi".into()])
-            }
+            Mode::Vaapi => args.extend(["-vf".into(), format!("scale_vaapi=w=-2:h={h}:format=nv12"), "-c:v".into(), format!("{}_vaapi", p.codec())]),
+            Mode::VaapiUpload => args.extend([
+                "-vf".into(),
+                format!("format=nv12,hwupload,scale_vaapi=w=-2:h={h}"),
+                "-c:v".into(),
+                format!("{}_vaapi", p.codec()),
+            ]),
+            Mode::Software if p.hevc => args.extend(
+                ["-vf", &format!("scale=-2:{h},format=yuv420p"), "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "scenecut=0:log-level=error"]
+                    .map(String::from),
+            ),
             Mode::Software => args.extend(
                 ["-vf", &format!("scale=-2:{h},format=yuv420p"), "-c:v", "libx264", "-preset", "veryfast", "-sc_threshold", "0"].map(String::from),
             ),
@@ -556,7 +619,7 @@ impl Transcoder {
             .stdin(std::process::Stdio::null())
             .spawn()
             .map_err(|e| format!("{}: {e}", self.ffmpeg))?;
-        eprintln!("transcode {session}: {:?} {}p {} kb/s from segment {n}", mode, h, vb / 1000);
+        eprintln!("transcode {session}: {:?} {} {}p {} kb/s from segment {n}", mode, p.codec(), h, vb / 1000);
         Ok(Job { params: p.clone(), dir, child, mode, start: n, asked: n, paused: false, parked: false, touched: Instant::now() })
     }
 
@@ -679,16 +742,16 @@ pub fn variant_playlist(duration: f64, query: &str) -> String {
 pub fn master_playlist(variants: &[Params], probe: &Probe, query: &str) -> String {
     let mut s = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n");
     for p in variants {
-        let level = if p.height > 720 { "640029" } else if p.height > 480 { "64001f" } else { "64001e" };
         let q = with_param(&with_param(query, "VideoBitrate", &p.video_bitrate.to_string()), "MaxHeight", &p.height.to_string());
         s.push_str(&format!(
-            "#EXT-X-STREAM-INF:BANDWIDTH={},AVERAGE-BANDWIDTH={},RESOLUTION={}x{},CODECS=\"avc1.{level},mp4a.40.2\"\nmain.m3u8?{q}\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH={},AVERAGE-BANDWIDTH={},RESOLUTION={}x{},CODECS=\"{},mp4a.40.2\"\nmain.m3u8?{q}\n",
             // What it averages: a player measuring a link that only just
             // carries the next rung up should take it.
             p.video_bitrate + AUDIO_BITRATE,
             p.video_bitrate + AUDIO_BITRATE,
             p.width(probe),
             p.height,
+            p.codecs(),
         ));
     }
     s
@@ -752,24 +815,46 @@ mod tests {
     fn sizes_follow_the_limit() {
         let p = probe();
         let id = Guid([1; 16]);
-        assert_eq!(Params::for_limit(id, &p, 120_000_000, None).height, 1080);
-        assert_eq!(Params::for_limit(id, &p, 4_000_000, None).height, 720);
-        let small = Params::for_limit(id, &p, 1_000_000, None);
-        assert_eq!((small.height, small.video_bitrate), (360, 808_000));
-        assert_eq!(Params::for_limit(id, &p, 4_000_000, None).width(&p), 1280);
+        assert_eq!(Params::for_limit(id, &p, 120_000_000, None, false).height, 1080);
+        assert_eq!(Params::for_limit(id, &p, 4_000_000, None, false).height, 720);
+        let small = Params::for_limit(id, &p, 1_000_000, None, false);
+        assert_eq!((small.height, small.video_bitrate), (360, 700_000));
+        assert_eq!(Params::for_limit(id, &p, 4_000_000, None, false).width(&p), 1280);
     }
 
     #[test]
     fn ladders() {
         let p = probe();
-        let top = Params::for_limit(Guid([1; 16]), &p, 120_000_000, None);
+        let top = Params::for_limit(Guid([1; 16]), &p, 120_000_000, None, false);
         let l = Params::ladder(&top, &p);
         assert_eq!(l.iter().map(|v| v.height).collect::<Vec<_>>(), [1080, 720, 480, 360]);
-        let top = Params::for_limit(Guid([1; 16]), &p, 2_000_000, None);
+        let top = Params::for_limit(Guid([1; 16]), &p, 2_000_000, None, false);
         assert_eq!(Params::ladder(&top, &p).iter().map(|v| v.height).collect::<Vec<_>>(), [480, 360]);
         let m = master_playlist(&l, &p, "a=1&VideoBitrate=9&MaxHeight=1080");
         assert!(m.contains("RESOLUTION=1280x720"));
         assert!(m.contains("main.m3u8?a=1&VideoBitrate=3000000&MaxHeight=720\n"));
+    }
+
+    #[test]
+    fn hevc_ladders() {
+        let p = probe();
+        let top = Params::for_limit(Guid([1; 16]), &p, 120_000_000, None, true);
+        assert_eq!((top.height, top.video_bitrate), (2160, 9_000_000)); // the source's own bitrate
+        let l = Params::ladder(&top, &p);
+        assert_eq!(l.iter().map(|v| v.height).collect::<Vec<_>>(), [2160, 1072, 720, 480, 352]);
+        assert!(master_playlist(&l, &p, "VideoCodec=hevc").contains("CODECS=\"hvc1.1.6.L150.B0,mp4a.40.2\""));
+        let small = Params::for_limit(Guid([1; 16]), &p, 4_000_000, None, true);
+        assert_eq!((small.height, small.video_bitrate), (1072, 3_808_000));
+        let q = |k: &str| match k {
+            "MaxHeight" => Some("1080".to_string()),
+            "VideoBitrate" => Some("4000000".to_string()),
+            "VideoCodec" => Some("hevc,h264".to_string()),
+            _ => None,
+        };
+        assert!(Params::from_query(Guid([1; 16]), &q).unwrap().hevc);
+        let body = json!({"DeviceProfile": {"TranscodingProfiles": [{"Type": "Video", "Container": "ts", "VideoCodec": "hevc,h264", "Protocol": "hls"}]}});
+        assert!(decide(&p, "mkv", &body, None, None).hevc);
+        assert!(!decide(&p, "mkv", &json!({}), None, None).hevc);
     }
 
     #[test]
