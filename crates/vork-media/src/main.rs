@@ -275,11 +275,16 @@ async fn follow(app: Arc<App>, ns: String) {
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    let agent = if path.ends_with(".m3u8") {
+        req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(|a| format!(" [{a}]")).unwrap_or_default()
+    } else {
+        String::new()
+    };
     let started = std::time::Instant::now();
     let response = route(app, req).await;
     let lower = path.to_ascii_lowercase();
     if !lower.contains("/web/") {
-        eprintln!("{method} {path} {} {}ms", response.status().as_u16(), started.elapsed().as_millis());
+        eprintln!("{method} {path} {} {}ms{agent}", response.status().as_u16(), started.elapsed().as_millis());
     }
     response
 }
