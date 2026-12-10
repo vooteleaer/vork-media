@@ -19,6 +19,7 @@ mod api;
 mod catalog;
 mod socket;
 mod state;
+mod transcode;
 mod vork;
 
 const USAGE: &str = "usage: vork-media [options] --library NAME [--library NAME ...]
@@ -32,7 +33,9 @@ const USAGE: &str = "usage: vork-media [options] --library NAME [--library NAME 
   --token-file F    this app's token for the node (default DATA/token)
   --user NAME       the name to sign in with (default: the OS user)
   --password-file F the password to sign in with (default: none asked)
-  --web DIR         a Jellyfin web client build to serve at /web (jellyfin-web's dist)";
+  --web DIR         a Jellyfin web client build to serve at /web (jellyfin-web's dist)
+  --ffmpeg PATH     ffmpeg for transcoding; ffprobe is looked for beside it (default ffmpeg)
+  --vaapi DEVICE    the GPU to transcode with, or `none` (default /dev/dri/renderD128 if there)";
 
 pub struct Config {
     pub listen: SocketAddr,
@@ -43,6 +46,7 @@ pub struct Config {
     pub password: Option<String>,
     pub libraries: Vec<String>,
     pub web: Option<PathBuf>,
+    pub data: PathBuf,
 }
 
 pub struct App {
@@ -51,6 +55,9 @@ pub struct App {
     pub vork: vork::Vork,
     pub catalog: RwLock<Arc<catalog::Catalog>>,
     pub state: state::State,
+    pub transcoder: transcode::Transcoder,
+    /// The token ffmpeg and ffprobe read files with (this process only).
+    pub internal: String,
 }
 
 struct Args {
@@ -61,6 +68,8 @@ struct Args {
     store: Option<PathBuf>,
     token_file: Option<PathBuf>,
     web: Option<PathBuf>,
+    ffmpeg: String,
+    vaapi: Option<String>,
     user: Option<String>,
     password_file: Option<PathBuf>,
     libraries: Vec<String>,
@@ -75,6 +84,8 @@ fn args() -> Result<Args, String> {
         store: None,
         token_file: None,
         web: None,
+        ffmpeg: "ffmpeg".into(),
+        vaapi: Some("/dev/dri/renderD128".into()),
         user: None,
         password_file: None,
         libraries: Vec::new(),
@@ -90,6 +101,8 @@ fn args() -> Result<Args, String> {
             "--store" => a.store = Some(PathBuf::from(value()?)),
             "--token-file" => a.token_file = Some(PathBuf::from(value()?)),
             "--web" => a.web = Some(PathBuf::from(value()?)),
+            "--ffmpeg" => a.ffmpeg = value()?,
+            "--vaapi" => a.vaapi = Some(value()?).filter(|v| v != "none"),
             "--user" => a.user = Some(value()?),
             "--password-file" => a.password_file = Some(PathBuf::from(value()?)),
             "--library" => a.libraries.push(value()?),
@@ -169,14 +182,30 @@ async fn main() {
         password,
         libraries: a.libraries.clone(),
         web: a.web.clone(),
+        data: a.data.clone(),
     };
+    let vaapi = a.vaapi.clone().filter(|d| std::path::Path::new(d).exists());
+    let mut internal = [0u8; 24];
+    let _ = getrandom::fill(&mut internal);
     let app = Arc::new(App {
         config,
         router: Router::new(OPERATIONS),
         vork: vork::Vork::new(store, token),
         catalog: RwLock::new(Arc::new(catalog::Catalog::default())),
         state: state::State::open(&a.data),
+        transcoder: transcode::Transcoder::new(a.ffmpeg.clone(), vaapi.clone(), a.data.join("transcode")),
+        internal: internal.iter().map(|b| format!("{b:02x}")).collect(),
     });
+    eprintln!("transcoding with {}", vaapi.as_deref().map(|d| format!("VAAPI ({d})")).unwrap_or_else(|| "the CPU".into()));
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                app.transcoder.tend().await;
+            }
+        });
+    }
     if let Err(e) = refresh(&app).await {
         fail(format!("reading the libraries: {e}"));
     }

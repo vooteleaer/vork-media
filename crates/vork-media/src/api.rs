@@ -14,6 +14,7 @@ use vork_jellyfin::operation::Matched;
 use vork_jellyfin::{Guid, API_VERSION};
 
 use crate::catalog::{Catalog, Item, Kind, ViewKind};
+use crate::transcode::{self, Probe};
 use crate::state::{now_ms, Played, Session};
 use crate::App;
 
@@ -35,7 +36,8 @@ pub const HANDLED: &[&str] = &[
     "ReportPlaybackStart", "ReportPlaybackProgress", "ReportPlaybackStopped", "PingPlaybackSession",
     "MarkFavoriteItem", "UnmarkFavoriteItem",
     "MarkFavoriteItemLegacy", "UnmarkFavoriteItemLegacy", "MarkPlayedItem", "MarkUnplayedItem", "GetItemUserData",
-    "StopEncodingProcess", "WebSocket",
+    "StopEncodingProcess", "WebSocket", "GetMasterHlsVideoPlaylist", "HeadMasterHlsVideoPlaylist",
+    "GetVariantHlsVideoPlaylist", "GetHlsVideoSegment",
 ];
 
 /// Image operations answer 404 until items have images.
@@ -46,8 +48,11 @@ fn is_image(m: &Matched) -> bool {
 pub async fn answer(app: Arc<App>, m: Matched, req: Request) -> Response {
     let q = Query::of(&req);
     let headers = req.headers().clone();
-    let session = token(&headers, &q).and_then(|t| app.state.session(&t).map(|s| (t, s)));
-    if m.op.auth && session.is_none() && !is_image(&m) && m.op.id != "WebSocket" {
+    let raw_query = req.uri().query().unwrap_or("").to_string();
+    let tok = token(&headers, &q);
+    let internal = tok.as_deref() == Some(app.internal.as_str());
+    let session = tok.and_then(|t| app.state.session(&t).map(|s| (t, s)));
+    if m.op.auth && session.is_none() && !internal && !is_image(&m) && m.op.id != "WebSocket" {
         return status(StatusCode::UNAUTHORIZED, "sign in first");
     }
     let cat = app.catalog.read().unwrap().clone();
@@ -164,9 +169,19 @@ pub async fn answer(app: Arc<App>, m: Matched, req: Request) -> Response {
             Some(it) if it.file.is_some() => {
                 let mut sid = [0u8; 16];
                 let _ = getrandom::fill(&mut sid);
+                let sid = Guid(sid).to_string();
+                let body = if m.op.method == "POST" { body_json(req).await.unwrap_or(Value::Null) } else { Value::Null };
+                let probe = if matches!(it.kind, Kind::Movie | Kind::Episode) { app.transcoder.probe(&app, it).await } else { None };
+                let play = Play {
+                    body: &body,
+                    max_bitrate: q.get("MaxStreamingBitrate").and_then(|b| b.parse().ok()),
+                    audio: q.int("AudioStreamIndex"),
+                    session: &sid,
+                    token: session.as_ref().map(|(t, _)| t.as_str()).unwrap_or(""),
+                };
                 json_of(&PlaybackInfoResponse {
-                    media_sources: vec![media_source(&app, it)],
-                    play_session_id: Some(Guid(sid).to_string()),
+                    media_sources: vec![media_source(&app, it, probe.as_deref(), Some(&play))],
+                    play_session_id: Some(sid.clone()),
                     error_code: None,
                 })
             }
@@ -193,9 +208,24 @@ pub async fn answer(app: Arc<App>, m: Matched, req: Request) -> Response {
             r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
             r
         }
-        "PostFullCapabilities" | "PostCapabilities" | "PingPlaybackSession" | "StopEncodingProcess" => no_content(),
+        "GetMasterHlsVideoPlaylist" | "HeadMasterHlsVideoPlaylist" | "GetVariantHlsVideoPlaylist" | "GetHlsVideoSegment" => {
+            match item_id.and_then(|i| cat.items.get(&i)) {
+                Some(it) if it.file.is_some() => hls(&app, it, &m, &q, &raw_query).await,
+                _ => status(StatusCode::NOT_FOUND, "no such item"),
+            }
+        }
+        "StopEncodingProcess" => {
+            app.transcoder.stop(q.get("PlaySessionId").as_deref()).await;
+            no_content()
+        }
+        "PostFullCapabilities" | "PostCapabilities" | "PingPlaybackSession" => no_content(),
         "ReportPlaybackStart" | "ReportPlaybackProgress" | "ReportPlaybackStopped" => {
             let body = body_json(req).await.unwrap_or(Value::Null);
+            if m.op.id == "ReportPlaybackStopped" {
+                if let Some(sid) = get_ci(&body, "PlaySessionId").and_then(|v| v.as_str()) {
+                    app.transcoder.stop(Some(sid)).await;
+                }
+            }
             let item = get_ci(&body, "ItemId").and_then(|v| v.as_str()).and_then(|s| s.parse().ok());
             let pos = get_ci(&body, "PositionTicks").and_then(|v| v.as_i64());
             if let Some(i) = item {
@@ -538,7 +568,8 @@ fn dto(app: &App, cat: &Catalog, it: &Item, full: bool) -> BaseItemDto {
             d.video_type = Some(VideoType::VideoFile);
         }
         if full {
-            let ms = media_source(app, it);
+            let probe = it.file.as_ref().and_then(|f| app.transcoder.cached(&f.cap));
+            let ms = media_source(app, it, probe.as_deref(), None);
             d.media_streams = ms.media_streams.clone();
             d.media_sources = Some(vec![ms]);
             d.chapters = Some(Vec::new());
@@ -548,9 +579,72 @@ fn dto(app: &App, cat: &Catalog, it: &Item, full: bool) -> BaseItemDto {
     d
 }
 
-fn media_source(app: &App, it: &Item) -> MediaSourceInfo {
+/// A client's PlaybackInfo request, for deciding how it plays a file.
+pub struct Play<'a> {
+    pub body: &'a Value,
+    pub max_bitrate: Option<u64>,
+    pub audio: Option<i32>,
+    pub session: &'a str,
+    pub token: &'a str,
+}
+
+fn probe_streams(p: &Probe) -> Vec<MediaStream> {
+    let mut out = Vec::new();
+    if let Some(v) = &p.video {
+        let title = format!("{} {}", if v.height >= 2000 { "4K".to_string() } else { format!("{}p", v.height) }, v.codec.to_uppercase());
+        out.push(MediaStream {
+            r#type: MediaStreamType::Video,
+            index: v.index,
+            codec: Some(v.codec.clone()),
+            profile: v.profile.clone(),
+            level: v.level.map(f64::from),
+            width: Some(v.width),
+            height: Some(v.height),
+            bit_depth: v.bit_depth,
+            pixel_format: v.pix_fmt.clone(),
+            average_frame_rate: v.frame_rate,
+            real_frame_rate: v.frame_rate,
+            bit_rate: v.bitrate.map(|b| b as i32),
+            display_title: Some(title),
+            is_default: true,
+            ..Default::default()
+        });
+    }
+    for a in &p.audio {
+        let lang = a.language.clone();
+        let mut title = lang.as_deref().unwrap_or("Und").to_uppercase();
+        title.push_str(&format!(" {}", a.codec.to_uppercase()));
+        if let Some(c) = a.channels {
+            title.push_str(match c {
+                1 => " Mono",
+                2 => " Stereo",
+                6 => " 5.1",
+                8 => " 7.1",
+                _ => "",
+            });
+        }
+        out.push(MediaStream {
+            r#type: MediaStreamType::Audio,
+            index: a.index,
+            codec: Some(a.codec.clone()),
+            language: lang,
+            title: a.title.clone(),
+            channels: a.channels,
+            channel_layout: a.layout.clone(),
+            sample_rate: a.sample_rate,
+            bit_rate: a.bitrate.map(|b| b as i32),
+            is_default: a.default,
+            display_title: Some(title),
+            ..Default::default()
+        });
+    }
+    out
+}
+
+fn media_source(app: &App, it: &Item, probe: Option<&Probe>, play: Option<&Play>) -> MediaSourceInfo {
     let f = it.file.as_ref().expect("a file item");
-    let streams: Vec<MediaStream> = it
+    let mut streams: Vec<MediaStream> = probe.map(probe_streams).unwrap_or_default();
+    let subtitles: Vec<MediaStream> = it
         .subtitles
         .iter()
         .enumerate()
@@ -578,12 +672,17 @@ fn media_source(app: &App, it: &Item) -> MediaSourceInfo {
             }
         })
         .collect();
+    streams.extend(subtitles);
     let bitrate = match it.run_time_ticks {
         Some(t) if t > 0 => Some(((f.size as f64 * 8.0) / (t as f64 / 10_000_000.0)) as i32),
         _ => None,
     };
-    let _ = app;
-    MediaSourceInfo {
+    let bitrate = probe.and_then(|p| p.bitrate).map(|b| b as i32).or(bitrate);
+    let decision = match (probe, play) {
+        (Some(p), Some(play)) if p.video.is_some() => Some(transcode::decide(p, &f.container, play.body, play.max_bitrate, play.audio)),
+        _ => None,
+    };
+    let mut ms = MediaSourceInfo {
         protocol: MediaProtocol::File,
         id: Some(it.id.to_string()),
         path: Some(f.path.clone()),
@@ -606,7 +705,82 @@ fn media_source(app: &App, it: &Item) -> MediaSourceInfo {
         transcoding_sub_protocol: MediaStreamProtocol::Http,
         video_type: if matches!(it.kind, Kind::Movie | Kind::Episode) { Some(VideoType::VideoFile) } else { None },
         ..Default::default()
+    };
+    if let Some(p) = probe {
+        ms.supports_transcoding = p.video.is_some();
+        ms.default_audio_stream_index = p.default_audio().map(|a| a.index);
     }
+    if let (Some(d), Some(p), Some(play)) = (&decision, probe, play) {
+        ms.default_audio_stream_index = d.audio.or(ms.default_audio_stream_index);
+        if !d.direct {
+            let params = transcode::Params::for_limit(it.id, p, d.max_bitrate, d.audio);
+            ms.supports_direct_play = false;
+            ms.supports_direct_stream = false;
+            ms.transcoding_sub_protocol = MediaStreamProtocol::Hls;
+            ms.transcoding_container = Some("ts".into());
+            ms.transcoding_url = Some(format!(
+                "/videos/{id}/master.m3u8?MediaSourceId={id}&PlaySessionId={sid}&api_key={tok}&VideoCodec=h264&AudioCodec=aac&VideoBitrate={vb}&AudioBitrate={ab}&MaxHeight={h}{audio}&SegmentContainer=ts&TranscodeReasons={reasons}",
+                id = it.id,
+                sid = play.session,
+                tok = play.token,
+                vb = params.video_bitrate,
+                ab = transcode::AUDIO_BITRATE,
+                h = params.height,
+                audio = d.audio.map(|a| format!("&AudioStreamIndex={a}")).unwrap_or_default(),
+                reasons = d.reasons.join(","),
+            ));
+            eprintln!("play {}: transcode to {}p ({})", it.name, params.height, d.reasons.join(","));
+        }
+    }
+    let _ = app;
+    ms
+}
+
+/// HLS of a transcode: the master and video playlists, and segments.
+async fn hls(app: &Arc<App>, it: &Item, m: &Matched, q: &Query, raw_query: &str) -> Response {
+    let Some(probe) = app.transcoder.probe(app, it).await else {
+        return status(StatusCode::INTERNAL_SERVER_ERROR, "the file could not be read");
+    };
+    let get = |k: &str| q.get(k);
+    let params = transcode::Params::from_query(it.id, &get).unwrap_or_else(|| {
+        let max = q.get("MaxStreamingBitrate").or_else(|| q.get("VideoBitrate")).and_then(|b| b.parse().ok()).unwrap_or(u64::MAX);
+        transcode::Params::for_limit(it.id, &probe, max, q.int("AudioStreamIndex"))
+    });
+    const M3U8: &str = "application/vnd.apple.mpegurl";
+    match m.op.id {
+        "GetMasterHlsVideoPlaylist" | "HeadMasterHlsVideoPlaylist" => {
+            cors_text(transcode::master_playlist(&params, params.width(&probe), raw_query), M3U8)
+        }
+        "GetVariantHlsVideoPlaylist" => {
+            let duration = if probe.duration > 0.0 { probe.duration } else { it.run_time_ticks.unwrap_or(0) as f64 / 10_000_000.0 };
+            cors_text(transcode::variant_playlist(duration, raw_query), M3U8)
+        }
+        _ => {
+            let n = m.path.iter().find(|(k, _)| k.eq_ignore_ascii_case("segmentId")).and_then(|(_, v)| v.parse::<i64>().ok());
+            let Some(n) = n else {
+                return status(StatusCode::BAD_REQUEST, "no segment number");
+            };
+            let session = q.get("PlaySessionId").or_else(|| q.get("DeviceId")).unwrap_or_else(|| "default".into());
+            match app.transcoder.segment(app, &probe, &session, params, n).await {
+                Ok(path) => match tokio::fs::read(&path).await {
+                    Ok(bytes) => {
+                        let mut r = Response::new(Body::from(bytes));
+                        r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp2t"));
+                        r
+                    }
+                    Err(e) => status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+                },
+                Err(e) => {
+                    eprintln!("segment {n} of {}: {e}", it.name);
+                    status(StatusCode::INTERNAL_SERVER_ERROR, &e)
+                }
+            }
+        }
+    }
+}
+
+fn cors_text(s: String, ct: &'static str) -> Response {
+    text(&s, ct)
 }
 
 fn result(items: Vec<BaseItemDto>, start: i32, total: Option<i32>) -> BaseItemDtoQueryResult {
