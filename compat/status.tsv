@@ -1,0 +1,7 @@
+# operation	status	note
+GetPublicSystemInfo	done	
+GetPingSystem	done	
+PostPingSystem	done	
+GetPublicUsers	stub	no user list on the login page; users sign in by name
+GetQuickConnectEnabled	stub	Quick Connect off for now
+GetBrandingOptions	stub	no login disclaimer or custom CSS

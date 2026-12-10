@@ -1,0 +1,15 @@
+[package]
+name = "vork-media"
+description = "A media server on vØrk storage that Jellyfin's clients can use: films, series, music and audiobooks from the user's libraries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vork-jellyfin = { path = "../vork-jellyfin" }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+serde = "1"
+serde_json = "1"
+getrandom = "0.3"
