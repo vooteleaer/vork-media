@@ -34,7 +34,7 @@ impl Vork {
         match c.call(req).await {
             Ok(r) => {
                 let mut idle = self.idle.lock().await;
-                if idle.len() < 16 {
+                if idle.len() < 32 {
                     idle.push(c);
                 }
                 Ok(r)

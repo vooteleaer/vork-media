@@ -815,7 +815,7 @@ fn content_type(ext: &str) -> &'static str {
 
 /// How much one read asks for, and how many run ahead of what's sent.
 const PIECE: u64 = 1 << 20;
-const AHEAD: usize = 4;
+const AHEAD: usize = 16;
 
 /// A file, whole or the range asked for, read from vØrk as it's sent.
 async fn stream_file(app: &Arc<App>, f: &crate::catalog::File, headers: &HeaderMap, head: bool) -> Response {
