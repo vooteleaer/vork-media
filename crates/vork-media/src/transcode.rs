@@ -206,17 +206,23 @@ pub fn decide(probe: &Probe, container: &str, body: &Value, max_query: Option<u6
     let audio = audio_index
         .and_then(|i| probe.audio.iter().find(|a| a.index == i))
         .or(probe.default_audio());
-    let hevc = get_ci(body, "DeviceProfile")
-        .and_then(|p| get_ci(p, "TranscodingProfiles"))
-        .and_then(|v| v.as_array())
-        .is_some_and(|ps| {
-            ps.iter().any(|p| {
-                let kind = get_ci(p, "Type").and_then(|t| t.as_str()) == Some("Video");
-                let container = list(get_ci(p, "Container"));
-                let ts = container.is_empty() || container.iter().any(|c| c == "ts" || c == "mpegts");
-                kind && ts && list(get_ci(p, "VideoCodec")).iter().any(|c| c == "hevc" || c == "h265")
+    // HEVC in TS: said by a transcoding profile, or by a direct play
+    // profile for TS (Jellyfin's Android app asks transcodes for H.264
+    // only, yet plays HEVC in TS as it is).
+    let takes_hevc_ts = |list_name: &str| {
+        get_ci(body, "DeviceProfile")
+            .and_then(|p| get_ci(p, list_name))
+            .and_then(|v| v.as_array())
+            .is_some_and(|ps| {
+                ps.iter().any(|p| {
+                    let kind = get_ci(p, "Type").and_then(|t| t.as_str()) == Some("Video");
+                    let container = list(get_ci(p, "Container"));
+                    let ts = container.is_empty() || container.iter().any(|c| c == "ts" || c == "mpegts");
+                    kind && ts && list(get_ci(p, "VideoCodec")).iter().any(|c| c == "hevc" || c == "h265")
+                })
             })
-        });
+    };
+    let hevc = takes_hevc_ts("TranscodingProfiles") || takes_hevc_ts("DirectPlayProfiles");
     let mut d = Decision { direct: true, reasons: Vec::new(), max_bitrate, audio: audio.map(|a| a.index), hevc };
     let Some(video) = &probe.video else {
         return d; // audio: played as it is
@@ -855,6 +861,10 @@ mod tests {
         let body = json!({"DeviceProfile": {"TranscodingProfiles": [{"Type": "Video", "Container": "ts", "VideoCodec": "hevc,h264", "Protocol": "hls"}]}});
         assert!(decide(&p, "mkv", &body, None, None).hevc);
         assert!(!decide(&p, "mkv", &json!({}), None, None).hevc);
+        let android = json!({"DeviceProfile": {
+            "TranscodingProfiles": [{"Type": "Video", "Container": "ts", "VideoCodec": "h264", "Protocol": "hls"}],
+            "DirectPlayProfiles": [{"Type": "Video", "Container": "mpegts", "VideoCodec": "mpeg4,h264,hevc"}]}});
+        assert!(decide(&p, "mkv", &android, None, None).hevc);
     }
 
     #[test]
