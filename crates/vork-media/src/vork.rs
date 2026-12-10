@@ -21,29 +21,53 @@ impl Vork {
         Vork { store, token, idle: Mutex::new(Vec::new()) }
     }
 
-    async fn take(&self) -> Result<Client, String> {
-        if let Some(c) = self.idle.lock().await.pop() {
-            return Ok(c);
-        }
-        Client::connect_app(&self.store, &self.token).await.map_err(|e| e.to_string())
-    }
-
     /// One request; the connection goes back for reuse unless it failed.
+    /// A kept connection may have died with the node (a restart): then the
+    /// request goes again on a new one, and the other kept ones are dropped.
     pub async fn call(&self, req: Request) -> Result<Response, String> {
-        let mut c = self.take().await?;
-        match c.call(req).await {
+        let kept = self.idle.lock().await.pop();
+        let fresh = kept.is_none();
+        let mut c = match kept {
+            Some(c) => c,
+            None => self.connect().await?,
+        };
+        match c.call(req.clone()).await {
             Ok(r) => {
-                let mut idle = self.idle.lock().await;
-                if idle.len() < 32 {
-                    idle.push(c);
-                }
+                self.keep(c).await;
                 Ok(r)
             }
             Err(libvork::ClientError::Daemon(m)) => {
-                self.idle.lock().await.push(c);
+                self.keep(c).await;
                 Err(m)
             }
-            Err(e) => Err(e.to_string()),
+            Err(e) if fresh => Err(e.to_string()),
+            Err(_) => {
+                self.idle.lock().await.clear();
+                let mut c = self.connect().await?;
+                let r = c.call(req).await;
+                match r {
+                    Ok(r) => {
+                        self.keep(c).await;
+                        Ok(r)
+                    }
+                    Err(libvork::ClientError::Daemon(m)) => {
+                        self.keep(c).await;
+                        Err(m)
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            }
+        }
+    }
+
+    async fn connect(&self) -> Result<Client, String> {
+        Client::connect_app(&self.store, &self.token).await.map_err(|e| e.to_string())
+    }
+
+    async fn keep(&self, c: Client) {
+        let mut idle = self.idle.lock().await;
+        if idle.len() < 32 {
+            idle.push(c);
         }
     }
 
