@@ -261,15 +261,15 @@ impl Params {
         let source_h = probe.video.as_ref().map(|v| v.height).unwrap_or(1080).max(240);
         let budget = max_bitrate.saturating_sub(AUDIO_BITRATE).min(40_000_000);
         let height = match budget {
-            b if b >= 7_000_000 => 1080,
+            b if b >= 5_000_000 => 1080,
             b if b >= 3_500_000 => 720,
             b if b >= 1_500_000 => 480,
             _ => 360,
         }
         .min(source_h);
         let ceiling = match height {
-            h if h > 720 => 10_000_000,
-            h if h > 480 => 5_000_000,
+            h if h > 720 => 6_000_000,
+            h if h > 480 => 4_000_000,
             h if h > 360 => 2_500_000,
             _ => 1_000_000,
         };
@@ -683,7 +683,9 @@ pub fn master_playlist(variants: &[Params], probe: &Probe, query: &str) -> Strin
         let q = with_param(&with_param(query, "VideoBitrate", &p.video_bitrate.to_string()), "MaxHeight", &p.height.to_string());
         s.push_str(&format!(
             "#EXT-X-STREAM-INF:BANDWIDTH={},AVERAGE-BANDWIDTH={},RESOLUTION={}x{},CODECS=\"avc1.{level},mp4a.40.2\"\nmain.m3u8?{q}\n",
-            (p.video_bitrate + AUDIO_BITRATE) * 6 / 5,
+            // What it averages: a player measuring a link that only just
+            // carries the next rung up should take it.
+            p.video_bitrate + AUDIO_BITRATE,
             p.video_bitrate + AUDIO_BITRATE,
             p.width(probe),
             p.height,
