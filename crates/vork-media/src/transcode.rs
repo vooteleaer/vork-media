@@ -28,7 +28,10 @@ use crate::App;
 /// The ladders of adaptive streams, best first: height, video bitrate.
 const H264_RUNGS: [(i32, u64); 4] = [(1080, 6_000_000), (720, 3_000_000), (480, 1_400_000), (360, 700_000)];
 /// HEVC: about two thirds of H.264's bitrate for the same picture; 4K too.
-const HEVC_RUNGS: [(i32, u64); 5] = [(2160, 14_000_000), (1080, 4_000_000), (720, 2_000_000), (480, 1_000_000), (360, 500_000)];
+/// 1080p at 3.5 Mb/s: Media3 starts at the best variant under ~70% of its
+/// first guess of the link (about 5 Mb/s on Wi-Fi here), and at 4 it began
+/// at 720p every time.
+const HEVC_RUNGS: [(i32, u64); 5] = [(2160, 14_000_000), (1080, 3_500_000), (720, 2_000_000), (480, 1_000_000), (360, 500_000)];
 
 /// Segment length in seconds.
 pub const SEGMENT: f64 = 6.0;
@@ -406,6 +409,9 @@ pub struct Transcoder {
     jobs: tokio::sync::Mutex<HashMap<String, Job>>,
     /// Modes that failed for a file (by item).
     failed: Mutex<HashSet<(Guid, Mode)>>,
+    /// Play sessions stopped lately: a player that is going away still asks
+    /// for a segment or two, which must not start them again.
+    ended: Mutex<HashMap<String, Instant>>,
 }
 
 impl Transcoder {
@@ -423,6 +429,7 @@ impl Transcoder {
             probes: Mutex::new(HashMap::new()),
             jobs: tokio::sync::Mutex::new(HashMap::new()),
             failed: Mutex::new(HashSet::new()),
+            ended: Mutex::new(HashMap::new()),
         }
     }
 
@@ -481,6 +488,13 @@ impl Transcoder {
     pub async fn segment(&self, app: &App, probe: &Probe, session: &str, params: Params, n: i64) -> Result<PathBuf, String> {
         // A job per variant: a player switching between them leaves the
         // other one paused (it is ahead) until it idles out.
+        {
+            let mut ended = self.ended.lock().unwrap();
+            ended.retain(|_, at| at.elapsed() < Duration::from_secs(60));
+            if ended.contains_key(session) {
+                return Err("the play session has ended".into());
+            }
+        }
         let key = format!("{session}/{}{}p{}", params.codec(), params.height, params.video_bitrate / 1000);
         let prefix = format!("{session}/");
         let session = key.as_str();
@@ -631,6 +645,9 @@ impl Transcoder {
 
     /// Stops a play session's transcode (or every one when `None`).
     pub async fn stop(&self, session: Option<&str>) {
+        if let Some(s) = session {
+            self.ended.lock().unwrap().insert(s.to_string(), Instant::now());
+        }
         let mut jobs = self.jobs.lock().await;
         let keys: Vec<String> = jobs
             .keys()
@@ -850,7 +867,7 @@ mod tests {
         assert_eq!(l.iter().map(|v| v.height).collect::<Vec<_>>(), [2160, 1072, 720, 480, 352]);
         assert!(master_playlist(&l, &p, "VideoCodec=hevc").contains("CODECS=\"hvc1.1.6.L150.B0,mp4a.40.2\""));
         let small = Params::for_limit(Guid([1; 16]), &p, 4_000_000, None, true);
-        assert_eq!((small.height, small.video_bitrate), (1072, 3_808_000));
+        assert_eq!((small.height, small.video_bitrate), (1072, 3_500_000));
         let q = |k: &str| match k {
             "MaxHeight" => Some("1080".to_string()),
             "VideoBitrate" => Some("4000000".to_string()),
