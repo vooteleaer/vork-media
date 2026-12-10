@@ -1,0 +1,463 @@
+package org.vork.media
+
+import android.graphics.Bitmap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+private val CARD = 150.dp
+
+private fun icon(k: Kind): ImageVector = when (k) {
+    Kind.MOVIE, Kind.MOVIES -> Icons.Filled.Movie
+    Kind.SERIES, Kind.SEASON, Kind.EPISODE, Kind.SHOWS -> Icons.Filled.Tv
+    Kind.ARTIST -> Icons.Filled.Person
+    Kind.ALBUM, Kind.MUSIC -> Icons.Filled.Album
+    Kind.TRACK -> Icons.Filled.MusicNote
+    Kind.BOOK, Kind.BOOKS -> Icons.Filled.Headphones
+}
+
+/** A picture from vØrk storage, or the kind's icon while there's none. */
+@Composable
+fun Picture(img: Img?, kind: Kind, side: Int, modifier: Modifier = Modifier) {
+    val bitmap by produceState<Bitmap?>(img?.let { Images.cached(it, side) }, img) {
+        if (img != null && value == null) value = Images.load(img, side)
+    }
+    Box(modifier.background(Color(0xFF23252B)), contentAlignment = Alignment.Center) {
+        val b = bitmap
+        if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Icon(icon(kind), null, Modifier.size(40.dp), tint = Color(0xFF6B6F78))
+    }
+}
+
+/** An item as a card: its poster or cover, how far it was played, its name. Focusable for a TV remote. */
+@Composable
+fun Card(item: Item, width: Dp = CARD, focus: FocusRequester? = null, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val grow by animateFloatAsState(if (focused) 1.06f else 1f, label = "focus")
+    val play = Media.plays[item.id]
+    val done = item.kind.playable && play?.played == true || !item.kind.playable && item.kind != Kind.ARTIST && Media.descendants(item.id).let { d -> d.isNotEmpty() && d.filter { it.kind.playable }.all { Media.plays[it.id]?.played == true } }
+    Column(
+        Modifier.width(width).scale(grow)
+            .then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .padding(6.dp),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(if (item.kind.tall) 2f / 3f else 1f).clip(RoundedCornerShape(8.dp))
+                .border(if (focused) 3.dp else 0.dp, if (focused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp)),
+        ) {
+            Picture(item.image, item.kind, 400, Modifier.fillMaxSize())
+            if (item.image == null) {
+                Text(item.name, Modifier.align(Alignment.BottomCenter).padding(8.dp), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            if (play != null && play.resumable) {
+                LinearProgressIndicator(progress = { play.progress }, Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp))
+            }
+            if (done) Icon(Icons.Filled.CheckCircle, "Played", Modifier.align(Alignment.TopEnd).padding(6.dp), tint = MaterialTheme.colorScheme.primary)
+            if (Downloads.state(item) == 1f) Icon(Icons.Filled.DownloadDone, "Downloaded", Modifier.align(Alignment.TopStart).padding(6.dp), tint = Color.White)
+        }
+        Text(item.name, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+        val sub = item.subtitle
+        if (sub.isNotEmpty()) Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun RowOf(title: String, items: List<Item>, go: (Screen) -> Unit, all: Screen? = null, focus: FocusRequester? = null) {
+    if (items.isEmpty()) return
+    Row(Modifier.padding(start = 24.dp, top = 20.dp, end = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        if (all != null) OutlinedButton(onClick = { go(all) }) { Text("All ${items.size}") }
+    }
+    LazyRow(contentPadding = PaddingValues(horizontal = 18.dp)) {
+        items(items.take(40), key = { it.id }) { item ->
+            Card(item, focus = if (item === items.first()) focus else null) { open(item, go) }
+        }
+    }
+}
+
+/** A card opened: its details (a film, a series, an album…). */
+fun open(item: Item, go: (Screen) -> Unit) = go(Screen.Details(item.id))
+
+@Composable
+fun Home(go: (Screen) -> Unit) {
+    val first = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(start = 24.dp, top = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("vØrk Media", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = { PlayerActivity.nowPlaying(context) }) { Icon(Icons.Filled.Headphones, "Now playing") }
+                IconButton(onClick = { go(Screen.Downloaded) }) { Icon(Icons.Filled.Download, "Downloads") }
+                IconButton(onClick = { scope.launch { Media.load() } }) { Icon(Icons.Filled.Refresh, "Read again") }
+                IconButton(onClick = { go(Screen.Settings) }) { Icon(Icons.Filled.Settings, "Settings") }
+            }
+            if (Media.error.isNotEmpty()) Text(Media.error, Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        val continuing = Media.continuing()
+        val next = Media.nextUp()
+        val films = Media.all(Kind.MOVIES, Kind.MOVIE)
+        val series = Media.all(Kind.SHOWS, Kind.SERIES)
+        val albums = Media.all(Kind.MUSIC, Kind.ALBUM)
+        val books = Media.all(Kind.BOOKS, Kind.BOOK)
+        val rows = listOf(
+            Triple("Continue", continuing, null),
+            Triple("Next up", next, null),
+            Triple("Films", films, Screen.All(Kind.MOVIES, Kind.MOVIE, "Films")),
+            Triple("Series", series, Screen.All(Kind.SHOWS, Kind.SERIES, "Series")),
+            Triple("Music", albums, Screen.All(Kind.MUSIC, Kind.ALBUM, "Albums")),
+            Triple("Audiobooks", books, Screen.All(Kind.BOOKS, Kind.BOOK, "Audiobooks")),
+        ).filter { it.second.isNotEmpty() }
+        rows.forEachIndexed { i, (title, list, all) ->
+            item(key = title) { RowOf(title, list, go, all, if (i == 0) first else null) }
+        }
+        if (rows.isEmpty()) item {
+            Text(
+                "Nothing to play yet: the libraries Media may use have no films, series, music or audiobooks. Choose others in Settings.",
+                Modifier.padding(24.dp),
+            )
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+}
+
+@Composable
+fun AllOf(s: Screen.All, go: (Screen) -> Unit) {
+    val list = Media.all(s.view, s.kind)
+    Column(Modifier.fillMaxSize()) {
+        Text(s.title, Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
+        LazyVerticalGrid(GridCells.Adaptive(CARD), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
+            items(list, key = { it.id }) { Card(it, width = CARD) { open(it, go) } }
+        }
+    }
+}
+
+@Composable
+fun Details(id: String, go: (Screen) -> Unit) {
+    val item = Media.item(id) ?: run {
+        Text("This is gone from your libraries.", Modifier.padding(24.dp))
+        return
+    }
+    when (item.kind) {
+        Kind.SERIES, Kind.SEASON -> SeriesDetails(item, go)
+        Kind.ALBUM -> AlbumDetails(item)
+        Kind.ARTIST -> {
+            Column(Modifier.fillMaxSize()) {
+                Text(item.name, Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
+                LazyVerticalGrid(GridCells.Adaptive(CARD), contentPadding = PaddingValues(horizontal = 18.dp)) {
+                    items(Media.childrenOf(item.id), key = { it.id }) { Card(it) { open(it, go) } }
+                }
+            }
+        }
+        Kind.MOVIES, Kind.SHOWS, Kind.MUSIC, Kind.BOOKS -> AllOf(Screen.All(item.kind, if (item.kind == Kind.MOVIES) Kind.MOVIE else if (item.kind == Kind.SHOWS) Kind.SERIES else if (item.kind == Kind.MUSIC) Kind.ALBUM else Kind.BOOK, item.name), go)
+        else -> PlayableDetails(item, go)
+    }
+}
+
+@Composable
+private fun Header(item: Item, content: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(24.dp)) {
+        Picture(item.image, item.kind, 600, Modifier.width(if (item.kind.tall) 200.dp else 240.dp).aspectRatio(if (item.kind.tall) 2f / 3f else 1f).clip(RoundedCornerShape(10.dp)))
+        Column(Modifier.padding(start = 24.dp).weight(1f)) {
+            Text(item.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            val sub = item.subtitle
+            if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(16.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun DownloadButton(item: Item) {
+    val state = Downloads.state(item)
+    when {
+        state == null -> OutlinedButton(onClick = { Downloads.download(item) }) {
+            Icon(Icons.Filled.Download, null)
+            Text(" Download")
+        }
+        state >= 1f -> OutlinedButton(onClick = { Downloads.remove(item) }) {
+            Icon(Icons.Filled.Delete, null)
+            Text(" Remove download")
+        }
+        else -> OutlinedButton(onClick = { Downloads.remove(item) }) { Text("Downloading ${(state * 100).toInt()} % · Stop") }
+    }
+}
+
+@Composable
+private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
+    val context = LocalContext.current
+    val play = Media.plays[item.id]
+    val focus = remember { FocusRequester() }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Header(item) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (play != null && play.resumable) {
+                        Button(onClick = { PlayerActivity.play(context, item) }, Modifier.focusRequester(focus)) {
+                            Icon(Icons.Filled.PlayArrow, null)
+                            Text(" Resume from ${duration(play.positionMs / 1000)}")
+                        }
+                        OutlinedButton(onClick = { PlayerActivity.play(context, item, from = 0) }) {
+                            Icon(Icons.Filled.Replay, null)
+                            Text(" From the start")
+                        }
+                    } else {
+                        Button(onClick = { PlayerActivity.play(context, item, from = 0) }, Modifier.focusRequester(focus)) {
+                            Icon(Icons.Filled.PlayArrow, null)
+                            Text(" Play")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DownloadButton(item)
+                    val played = play?.played == true
+                    OutlinedButton(onClick = { Media.markPlayed(item, !played) }) {
+                        Icon(Icons.Filled.CheckCircle, null)
+                        Text(if (played) " Not played" else " Played")
+                    }
+                }
+                if (Downloads.error.isNotEmpty()) Text(Downloads.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(16.dp))
+                val f = item.file
+                if (item.subtitles.isNotEmpty()) Text("Subtitles: " + item.subtitles.joinToString(", ") { it.label }, style = MaterialTheme.typography.bodyMedium)
+                if (f != null) Text(
+                    "${f.container.uppercase()} · ${"%.1f".format(f.size / 1e9)} GB · ${f.ns}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (item.kind == Kind.EPISODE && item.seriesId != null) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = { go(Screen.Details(item.seriesId)) }) { Text("All of ${item.seriesName}") }
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+}
+
+@Composable
+private fun SeriesDetails(item: Item, go: (Screen) -> Unit) {
+    val context = LocalContext.current
+    val series = if (item.kind == Kind.SEASON) Media.item(item.parent) ?: item else item
+    val seasons = Media.childrenOf(series.id).sortedBy { if ((it.index ?: 0) == 0) Int.MAX_VALUE else it.index!! }
+    var chosen by remember(item.id) { mutableStateOf(if (item.kind == Kind.SEASON) item.id else seasons.firstOrNull { s -> Media.childrenOf(s.id).any { Media.plays[it.id]?.played != true } }?.id ?: seasons.firstOrNull()?.id) }
+    val episodes = chosen?.let { Media.childrenOf(it) }.orEmpty()
+    val next = Media.episodesOf(series.id).firstOrNull { Media.plays[it.id]?.played != true }
+    val focus = remember { FocusRequester() }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Header(series) {
+                if (next != null) Button(onClick = { PlayerActivity.play(context, next) }, Modifier.focusRequester(focus)) {
+                    Icon(Icons.Filled.PlayArrow, null)
+                    Text(" " + (if (Media.plays[next.id]?.resumable == true) "Resume" else "Play") + " S%02dE%02d".format(next.parentIndex ?: 0, next.index ?: 0))
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DownloadButton(series)
+                }
+            }
+        }
+        item {
+            LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(seasons, key = { it.id }) { s ->
+                    FilterChip(selected = s.id == chosen, onClick = { chosen = s.id }, label = { Text(s.name) })
+                }
+            }
+        }
+        items(episodes, key = { it.id }) { e -> EpisodeRow(e) { go(Screen.Details(e.id)) } }
+    }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+}
+
+@Composable
+private fun EpisodeRow(e: Item, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val play = Media.plays[e.id]
+    Row(
+        Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.clickable(onClick = onClick)
+            .background(if (focused) Color(0xFF2A2D35) else Color.Transparent)
+            .padding(horizontal = 24.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("${e.index ?: ""}", Modifier.width(40.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f)) {
+            Text(e.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (play != null && play.resumable) LinearProgressIndicator(progress = { play.progress }, Modifier.fillMaxWidth(0.5f).padding(top = 4.dp))
+        }
+        e.durationMs?.let { Text(duration(it / 1000), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (Downloads.state(e) == 1f) Icon(Icons.Filled.DownloadDone, "Downloaded", Modifier.padding(start = 8.dp))
+        if (play?.played == true) Icon(Icons.Filled.CheckCircle, "Played", Modifier.padding(start = 8.dp), tint = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+private fun AlbumDetails(item: Item) {
+    val context = LocalContext.current
+    val tracks = Media.childrenOf(item.id)
+    val focus = remember { FocusRequester() }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Header(item) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = { tracks.firstOrNull()?.let { PlayerActivity.play(context, it, 0, tracks) } }, Modifier.focusRequester(focus)) {
+                        Icon(Icons.Filled.PlayArrow, null)
+                        Text(" Play")
+                    }
+                    OutlinedButton(onClick = { val s = tracks.shuffled(); s.firstOrNull()?.let { PlayerActivity.play(context, it, 0, s) } }) {
+                        Icon(Icons.Filled.Shuffle, null)
+                        Text(" Shuffle")
+                    }
+                    DownloadButton(item)
+                }
+                Text("${tracks.size} songs · ${duration(tracks.sumOf { it.durationMs ?: 0 } / 1000)}", Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        items(tracks, key = { it.id }) { t ->
+            EpisodeRow(t) { PlayerActivity.play(context, t, 0, tracks.dropWhile { it.id != t.id }) }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+}
+
+@Composable
+fun DownloadsScreen(go: (Screen) -> Unit) {
+    val list = Downloads.items()
+    Column(Modifier.fillMaxSize()) {
+        Text("Downloads", Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
+        if (Downloads.error.isNotEmpty()) Text(Downloads.error, Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error)
+        if (list.isEmpty()) Text(
+            "Nothing downloaded. A film, an episode, a whole series, an album or a book can be kept on this device: Download on its page. Then it plays from here, without the network.",
+            Modifier.padding(24.dp),
+        )
+        LazyVerticalGrid(GridCells.Adaptive(CARD), contentPadding = PaddingValues(horizontal = 18.dp)) {
+            items(list, key = { it.id }) { item ->
+                Column {
+                    Card(item) { open(item, go) }
+                    val p = Downloads.progress[item.id] ?: 0f
+                    if (p < 1f) LinearProgressIndicator(progress = { p }, Modifier.fillMaxWidth().padding(horizontal = 6.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(letIn: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var state by remember { mutableStateOf(Media.stateLibrary) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp)) {
+        item {
+            Text("Settings", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(16.dp))
+            Text("Libraries", style = MaterialTheme.typography.titleMedium)
+            Text("Media sees the libraries vØrk storage lets it use.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items(Media.libraries, key = { it.name }) { l ->
+            Text("${l.name}" + if (l.writable) "" else "  (read only)", Modifier.padding(vertical = 4.dp))
+        }
+        item {
+            Button(onClick = letIn, Modifier.padding(top = 8.dp)) { Text("Choose libraries") }
+            Spacer(Modifier.height(24.dp))
+            Text("Where it keeps what you've watched", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "How far you got in each film, episode and book. Kept in a library, your other devices continue where this one stopped; it's a record per item in that library.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ChoiceRow("Only on this device", state == null) {
+                state = null
+                Media.stateLibrary = null
+            }
+        }
+        items(Media.libraries.filter { it.writable }, key = { "state-" + it.name }) { l ->
+            ChoiceRow(l.name, state == l.name) {
+                state = l.name
+                Media.stateLibrary = l.name
+                scope.launch { Media.syncPlays() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChoiceRow(text: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = onClick)
+        Text(text)
+    }
+}

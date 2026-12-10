@@ -1,0 +1,100 @@
+package org.vork.media
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Where the app is: a stack, the top shown. */
+sealed class Screen {
+    data object Home : Screen()
+    data class All(val view: Kind, val kind: Kind, val title: String) : Screen()
+    data class Details(val id: String) : Screen()
+    data object Downloaded : Screen()
+    data object Settings : Screen()
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF8AB4F8), background = Color(0xFF101114), surface = Color(0xFF101114))) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { App() }
+            }
+        }
+    }
+}
+
+@Composable
+fun App() {
+    val stack = remember { mutableStateListOf<Screen>(Screen.Home) }
+    val scope = rememberCoroutineScope()
+    val letIn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { scope.launch { Media.load() } }
+    val go: (Screen) -> Unit = { stack.add(it) }
+    BackHandler(stack.size > 1) { stack.removeAt(stack.lastIndex) }
+    LaunchedEffect(Unit) {
+        // Until vØrk storage answers (installed, let in, running), try again now and then.
+        while (!Media.loaded) {
+            Media.load()
+            if (!Media.loaded) delay(5_000)
+        }
+        Media.watch()
+    }
+    val problem = Vork.problem
+    if (!Media.loaded) {
+        Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            when (problem) {
+                Vork.Problem.NOT_INSTALLED -> Setup("Media plays what's in your vØrk storage libraries. Install vØrk storage (and vØrk) on this device first.", null) {}
+                Vork.Problem.NOT_LET_IN -> Setup("Let Media use your libraries: vØrk storage asks which ones.", "Choose libraries") { letIn.launch(Vork.letIn()) }
+                Vork.Problem.NOT_RUNNING -> Setup("vØrk storage isn't running. Start it, and Media goes on by itself.", "Open vØrk storage") {
+                    Vork.open(context)?.let { context.startActivity(it) }
+                }
+                null -> {
+                    CircularProgressIndicator()
+                    Text(if (Media.error.isNotEmpty()) Media.error else "Reading your libraries…", Modifier.padding(top = 16.dp))
+                }
+            }
+        }
+        return
+    }
+    when (val s = stack.last()) {
+        Screen.Home -> Home(go)
+        is Screen.All -> AllOf(s, go)
+        is Screen.Details -> Details(s.id, go)
+        Screen.Downloaded -> DownloadsScreen(go)
+        Screen.Settings -> SettingsScreen { letIn.launch(Vork.letIn()) }
+    }
+}
+
+@Composable
+private fun Setup(text: String, button: String?, onClick: () -> Unit) {
+    Text(text, Modifier.widthIn(max = 520.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+    if (button != null) Button(onClick = onClick, modifier = Modifier.padding(top = 24.dp)) { Text(button) }
+}

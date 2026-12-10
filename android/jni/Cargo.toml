@@ -1,0 +1,16 @@
+[package]
+name = "vork-media-jni"
+description = "vØrk Media for Android: the media core to Kotlin, through JNI, as JSON"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "vork_media"
+crate-type = ["cdylib"]
+
+[dependencies]
+vork-media-core = { path = "../../crates/vork-media-core" }
+jni = { version = "0.21", default-features = false }
+serde_json = "1"

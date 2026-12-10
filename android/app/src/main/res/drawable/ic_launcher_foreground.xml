@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A play sign in a frame, in the adaptive icon's safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="4" android:pathData="M34,38h40a4,4 0 0,1 4,4v24a4,4 0 0,1 -4,4h-40a4,4 0 0,1 -4,-4v-24a4,4 0 0,1 4,-4z"/>
+    <path android:fillColor="#FFFFFFFF" android:pathData="M48,45v18l14,-9z"/>
+</vector>
