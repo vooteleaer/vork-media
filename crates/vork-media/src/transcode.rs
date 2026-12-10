@@ -291,6 +291,12 @@ fn align(h: i32, hevc: bool) -> i32 {
     }
 }
 
+/// A source's size as the height of the 16:9 box it fills: a 3840×2080
+/// film is 2160 (its width fills a 4K box).
+fn box_height(probe: &Probe) -> i32 {
+    probe.video.as_ref().map(|v| v.height.max(v.width * 9 / 16)).unwrap_or(1080).max(240)
+}
+
 impl Params {
     fn rungs(hevc: bool) -> &'static [(i32, u64)] {
         if hevc {
@@ -303,7 +309,7 @@ impl Params {
     /// The best variant under a client's limit (with the audio): the
     /// highest rung it carries, never above the source's size or bitrate.
     pub fn for_limit(item: Guid, probe: &Probe, max_bitrate: u64, audio: Option<i32>, hevc: bool) -> Params {
-        let source_h = probe.video.as_ref().map(|v| v.height).unwrap_or(1080).max(240);
+        let source_h = box_height(probe);
         let budget = max_bitrate.saturating_sub(AUDIO_BITRATE).min(60_000_000);
         let rungs = Params::rungs(hevc);
         // A rung needs its source to be at least as big as the rung below it.
@@ -314,7 +320,7 @@ impl Params {
             .unwrap_or(*rungs.last().unwrap());
         let source = probe.bitrate.unwrap_or(u64::MAX);
         let video_bitrate = budget.min(vb).min(source).max(300_000);
-        Params { item, height: align(h.min(source_h), hevc), video_bitrate, audio, hevc }
+        Params { item, height: h, video_bitrate, audio, hevc }
     }
 
     /// The variants of an adaptive stream, best first: the one for the
@@ -324,7 +330,7 @@ impl Params {
         for &(h, vb) in Params::rungs(top.hevc) {
             let last = out.last().unwrap();
             if h < last.height && vb < last.video_bitrate {
-                out.push(Params { item: top.item, height: align(h, top.hevc), video_bitrate: vb, audio: top.audio, hevc: top.hevc });
+                out.push(Params { item: top.item, height: h, video_bitrate: vb, audio: top.audio, hevc: top.hevc });
             }
         }
         out
@@ -367,11 +373,19 @@ impl Params {
         }
     }
 
-    pub fn width(&self, probe: &Probe) -> i32 {
-        match &probe.video {
-            Some(v) if v.height > 0 => ((v.width as i64 * self.height as i64 / v.height as i64) as i32) & !1,
-            _ => self.height * 16 / 9,
-        }
+    /// The picture's size: the source fitted in the variant's 16:9 box
+    /// (1080 is 1920×1080: a decoder's limit is a width too, and a wide
+    /// film at 1080 rows is wider than 1920), never made bigger.
+    pub fn size(&self, probe: &Probe) -> (i32, i32) {
+        let (bw, bh) = ((self.height * 16 / 9) as f64, self.height as f64);
+        let (sw, sh) = match &probe.video {
+            Some(v) if v.width > 0 && v.height > 0 => (v.width as f64, v.height as f64),
+            _ => (bw, bh),
+        };
+        let scale = (bw / sw).min(bh / sh).min(1.0);
+        let w = ((sw * scale).round() as i32) & !1;
+        let h = align((sh * scale).round() as i32, self.hevc);
+        (w.max(2), h.max(2))
     }
 }
 
@@ -603,21 +617,21 @@ impl Transcoder {
         if let Some(a) = p.audio.or(probe.default_audio().map(|a| a.index)) {
             args.extend(["-map".into(), format!("0:{a}")]);
         }
-        let (h, vb) = (p.height, p.video_bitrate);
+        let ((w, h), vb) = (p.size(probe), p.video_bitrate);
         match mode {
-            Mode::Vaapi => args.extend(["-vf".into(), format!("scale_vaapi=w=-2:h={h}:format=nv12"), "-c:v".into(), format!("{}_vaapi", p.codec())]),
+            Mode::Vaapi => args.extend(["-vf".into(), format!("scale_vaapi=w={w}:h={h}:format=nv12"), "-c:v".into(), format!("{}_vaapi", p.codec())]),
             Mode::VaapiUpload => args.extend([
                 "-vf".into(),
-                format!("format=nv12,hwupload,scale_vaapi=w=-2:h={h}"),
+                format!("format=nv12,hwupload,scale_vaapi=w={w}:h={h}"),
                 "-c:v".into(),
                 format!("{}_vaapi", p.codec()),
             ]),
             Mode::Software if p.hevc => args.extend(
-                ["-vf", &format!("scale=-2:{h},format=yuv420p"), "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "scenecut=0:log-level=error"]
+                ["-vf", &format!("scale={w}:{h},format=yuv420p"), "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "scenecut=0:log-level=error"]
                     .map(String::from),
             ),
             Mode::Software => args.extend(
-                ["-vf", &format!("scale=-2:{h},format=yuv420p"), "-c:v", "libx264", "-preset", "veryfast", "-sc_threshold", "0"].map(String::from),
+                ["-vf", &format!("scale={w}:{h},format=yuv420p"), "-c:v", "libx264", "-preset", "veryfast", "-sc_threshold", "0"].map(String::from),
             ),
         }
         args.extend(
@@ -772,8 +786,8 @@ pub fn master_playlist(variants: &[Params], probe: &Probe, query: &str) -> Strin
             // carries the next rung up should take it.
             p.video_bitrate + AUDIO_BITRATE,
             p.video_bitrate + AUDIO_BITRATE,
-            p.width(probe),
-            p.height,
+            p.size(probe).0,
+            p.size(probe).1,
             p.codecs(),
         ));
     }
@@ -842,7 +856,7 @@ mod tests {
         assert_eq!(Params::for_limit(id, &p, 4_000_000, None, false).height, 720);
         let small = Params::for_limit(id, &p, 1_000_000, None, false);
         assert_eq!((small.height, small.video_bitrate), (360, 700_000));
-        assert_eq!(Params::for_limit(id, &p, 4_000_000, None, false).width(&p), 1280);
+        assert_eq!(Params::for_limit(id, &p, 4_000_000, None, false).size(&p), (1280, 720));
     }
 
     #[test]
@@ -864,10 +878,15 @@ mod tests {
         let top = Params::for_limit(Guid([1; 16]), &p, 120_000_000, None, true);
         assert_eq!((top.height, top.video_bitrate), (2160, 9_000_000)); // the source's own bitrate
         let l = Params::ladder(&top, &p);
-        assert_eq!(l.iter().map(|v| v.height).collect::<Vec<_>>(), [2160, 1072, 720, 480, 352]);
+        assert_eq!(l.iter().map(|v| v.height).collect::<Vec<_>>(), [2160, 1080, 720, 480, 360]);
         assert!(master_playlist(&l, &p, "VideoCodec=hevc").contains("CODECS=\"hvc1.1.6.L150.B0,mp4a.40.2\""));
         let small = Params::for_limit(Guid([1; 16]), &p, 4_000_000, None, true);
-        assert_eq!((small.height, small.video_bitrate), (1072, 3_500_000));
+        assert_eq!((small.height, small.video_bitrate), (1080, 3_500_000));
+        let wide = Probe::from_ffprobe(&json!({"format": {"duration": "60"}, "streams": [
+            {"index": 0, "codec_type": "video", "codec_name": "hevc", "width": 3840, "height": 2080}]}));
+        assert_eq!(small.size(&wide), (1920, 1040));
+        let top = Params::for_limit(Guid([1; 16]), &wide, 120_000_000, None, true);
+        assert_eq!((top.height, top.size(&wide)), (2160, (3840, 2080)));
         let q = |k: &str| match k {
             "MaxHeight" => Some("1080".to_string()),
             "VideoBitrate" => Some("4000000".to_string()),
