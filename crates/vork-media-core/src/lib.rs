@@ -130,9 +130,18 @@ impl Library {
     /// The records of library `ns` matching `terms`, through the program's
     /// cache: what changed since they were last asked, not every one again.
     pub fn query(&self, ns: &str, terms: &[&str]) -> Result<Vec<RecordView>, String> {
-        let mut c = self.client()?;
         let terms: Vec<String> = terms.iter().map(|t| t.to_string()).collect();
-        self.rt.block_on(libvork::shared_query_cache().lock().unwrap().query(&mut c, ns, &terms)).map_err(|e| e.to_string())
+        // Once more on a new connection if this one broke (vorkd restarted,
+        // or one from before `Changes` closed it on that).
+        for attempt in 0..2 {
+            let mut c = self.client()?;
+            match self.rt.block_on(libvork::shared_query_cache().lock().unwrap().query(&mut c, ns, &terms)) {
+                Ok(r) => return Ok(r),
+                Err(libvork::ClientError::Io(_)) if attempt == 0 => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        unreachable!()
     }
 
     /// The files of library `ns` (records with a path).
