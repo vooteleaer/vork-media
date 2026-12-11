@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -94,6 +95,7 @@ private val CARD = 150.dp
 
 private fun icon(k: Kind): ImageVector = when (k) {
     Kind.MOVIE, Kind.MOVIES -> Icons.Filled.Movie
+    Kind.VIDEO, Kind.VIDEOS -> Icons.Filled.Videocam
     Kind.SERIES, Kind.SEASON, Kind.EPISODE, Kind.SHOWS -> Icons.Filled.Tv
     Kind.ARTIST -> Icons.Filled.Person
     Kind.ALBUM, Kind.MUSIC -> Icons.Filled.Album
@@ -187,6 +189,7 @@ fun Home(go: (Screen) -> Unit) {
         val series = Media.all(Kind.SHOWS, Kind.SERIES)
         val albums = Media.all(Kind.MUSIC, Kind.ALBUM)
         val books = Media.all(Kind.BOOKS, Kind.BOOK)
+        val videos = Media.all(Kind.VIDEOS, Kind.VIDEO)
         val rows = listOf(
             Triple(tr(R.string.continue_), continuing, null),
             Triple(tr(R.string.next_up), next, null),
@@ -194,6 +197,7 @@ fun Home(go: (Screen) -> Unit) {
             Triple(tr(R.string.series), series, Screen.All(Kind.SHOWS, Kind.SERIES, tr(R.string.series))),
             Triple(tr(R.string.music), albums, Screen.All(Kind.MUSIC, Kind.ALBUM, tr(R.string.albums))),
             Triple(tr(R.string.audiobooks), books, Screen.All(Kind.BOOKS, Kind.BOOK, tr(R.string.audiobooks))),
+            Triple(tr(R.string.home_videos), videos, Screen.All(Kind.VIDEOS, Kind.VIDEO, tr(R.string.home_videos))),
         ).filter { it.second.isNotEmpty() }
         rows.forEachIndexed { i, (title, list, all) ->
             item(key = title) { RowOf(title, list, go, all, if (i == 0) first else null) }

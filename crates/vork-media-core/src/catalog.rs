@@ -26,6 +26,8 @@ pub enum Kind {
     MusicAlbum,
     Audio,
     AudioBook,
+    /// One's own video: from a phone or camera, or kept with one's photos.
+    Video,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,6 +36,7 @@ pub enum ViewKind {
     Shows,
     Music,
     Books,
+    HomeVideos,
 }
 
 impl ViewKind {
@@ -43,6 +46,7 @@ impl ViewKind {
             ViewKind::Shows => "Shows",
             ViewKind::Music => "Music",
             ViewKind::Books => "Books",
+            ViewKind::HomeVideos => "Home videos",
         }
     }
 }
@@ -172,6 +176,8 @@ struct Patterns {
     /// A phone's or camera's video by its name: `VID_20231201_…`, `PXL_…`,
     /// `IMG_1234`, `20231201_123456`, `VID-20231201-WA0001`.
     camera_file: Regex,
+    /// A name that's only an ID (Immich's, a phone gallery's).
+    uuid: Regex,
 }
 
 impl Patterns {
@@ -182,6 +188,7 @@ impl Patterns {
             quality: Regex::new(r"(?i)\s+(?:[\[(]?(?:WEB-?Rip|WEB-?DL|Blu-?Ray|BDRip|BRRip|HDTV|DVDRip|Remux|\d{3,4}p)\b).*$").unwrap(),
             season_dir: Regex::new(r"(?i)^(?:season\s*(\d+)|specials|s(\d+))$").unwrap(),
             track: Regex::new(r"^(?:(\d{1,2})-)?(\d{1,3})[\s._-]+(.+)$").unwrap(),
+            uuid: Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap(),
             camera_file: Regex::new(r"(?i)^(?:(?:VID|IMG|PXL|MOV|MVI|DSC|DJI|GOPR|GX\d{2}|Screen[_ ]?Recording)[_-]?\d|\d{8}[_-]\d{6})").unwrap(),
         }
     }
@@ -194,6 +201,40 @@ impl Patterns {
             None => (s, None),
         }
     }
+}
+
+/// Whether a video is one's own rather than a film or an episode: so marked
+/// (`media.kind = personal`), else as it looks while nothing marks it: taken
+/// by a camera (`taken`, `camera`), from a photo library (`immich.id`), named
+/// as a phone names them, or in a `2023/` or `2023/05/` folder.
+fn personal(r: &RecordView, p: &Patterns, dirs: &[&str], stem: &str) -> bool {
+    match attr_str(r, "media.kind").as_deref() {
+        Some("personal") => return true,
+        Some(_) => return false,
+        None => {}
+    }
+    attr(r, "taken").is_some()
+        || attr(r, "camera").is_some()
+        || attr(r, "immich.id").is_some()
+        || p.camera_file.is_match(stem)
+        || dirs.iter().any(|d| d.len() == 4 && (d.starts_with("19") || d.starts_with("20")) && d.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `2020-12-16 15:44` (UTC) from milliseconds since 1970.
+fn date_time(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
 }
 
 /// A folder's key: its library and path (`ns\0a/b`).
@@ -317,8 +358,29 @@ impl Catalog {
                     item.year = attr_num(r, "audio.year").map(|y| y as i32);
                     c.insert_under(item, album_id);
                 } else if VIDEO.contains(&ext.as_str()) {
-                    // A phone's or camera's own videos are vØrk Photos', not films.
-                    if attr(r, "taken").is_some() || attr(r, "camera").is_some() || p.camera_file.is_match(&stem) {
+                    // One's own videos (`media.kind = personal`, or so they look
+                    // until something says): by date, not among the films.
+                    if personal(r, &p, &dirs, &stem) {
+                        let view = c.view(ViewKind::HomeVideos);
+                        let at = attr_num(r, "taken").or_else(|| attr_num(r, "mtime")).map(|t| if t > 1e11 { t as i64 } else { (t * 1000.0) as i64 });
+                        let named = !(p.camera_file.is_match(&stem) || p.uuid.is_match(&stem));
+                        let name = match at {
+                            Some(ms) if !named => date_time(ms),
+                            _ => stem.clone(),
+                        };
+                        let mut item = c.file_item(id, Kind::Video, name, view, file, ticks);
+                        item.year = at.map(|ms| date_time(ms)[..4].parse().unwrap_or(0)).filter(|y| *y > 0);
+                        // Newest first.
+                        item.sort_name = format!("{:015}", 999_999_999_999_999i64 - at.unwrap_or(0));
+                        // Its own small picture (vØrk Photos' thumbnail).
+                        let block = |k: &str| match attr(r, k) {
+                            Some(AttrValue::Int(i)) if *i > 0 => r.blocks.get(*i as usize).cloned(),
+                            _ => None,
+                        };
+                        if let Some(thumb) = block("block:thumb") {
+                            item.image = Some(Image { ns: ns.clone(), full: block("block:preview").unwrap_or_else(|| thumb.clone()), thumb });
+                        }
+                        c.insert_under(item, view);
                         continue;
                     }
                     if let Some(ep) = p.episode.captures(&stem) {
@@ -602,6 +664,10 @@ mod tests {
         assert_eq!(names, ["Beach Day", "Mountain Day"], "camera videos left out; several films in a folder named by their files");
         assert!(movies.iter().all(|i| i.image.is_none()), "a crowded folder's picture is none of its films'");
         assert!(c.items.values().filter(|i| i.kind == Kind::MusicAlbum).all(|i| i.image.is_none()), "another library's picture isn't the album's");
+        let mut own: Vec<&str> = c.items.values().filter(|i| i.kind == Kind::Video).map(|i| i.name.as_str()).collect();
+        own.sort();
+        assert_eq!(own, ["VID_20230101_120000", "clip with taken"], "one's own videos are home videos");
+        assert_eq!(date_time(1_608_133_492_000), "2020-12-16 15:44");
     }
 
     #[test]

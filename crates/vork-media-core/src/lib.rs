@@ -256,6 +256,8 @@ fn kind_name(k: Kind) -> &'static str {
         Kind::View(ViewKind::Shows) => "shows",
         Kind::View(ViewKind::Music) => "music",
         Kind::View(ViewKind::Books) => "books",
+        Kind::View(ViewKind::HomeVideos) => "homevideos",
+        Kind::Video => "video",
         Kind::Movie => "movie",
         Kind::Series => "series",
         Kind::Season => "season",

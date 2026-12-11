@@ -174,7 +174,7 @@ pub async fn answer(app: Arc<App>, m: Matched, req: Request) -> Response {
                 let body = if m.op.method == "POST" { body_json(req).await.unwrap_or(Value::Null) } else { Value::Null };
                 // The last request kept, to see what clients ask for.
                 let _ = std::fs::write(app.config.data.join("last-playbackinfo.json"), serde_json::to_vec_pretty(&body).unwrap_or_default());
-                let probe = if matches!(it.kind, Kind::Movie | Kind::Episode) { app.transcoder.probe(&app, it).await } else { None };
+                let probe = if matches!(it.kind, Kind::Movie | Kind::Episode | Kind::Video) { app.transcoder.probe(&app, it).await } else { None };
                 let play = Play {
                     body: &body,
                     max_bitrate: q.get("MaxStreamingBitrate").and_then(|b| b.parse().ok()),
@@ -448,6 +448,7 @@ fn kind_name(k: Kind) -> BaseItemKind {
         Kind::MusicAlbum => BaseItemKind::MusicAlbum,
         Kind::Audio => BaseItemKind::Audio,
         Kind::AudioBook => BaseItemKind::AudioBook,
+        Kind::Video => BaseItemKind::Video,
     }
 }
 
@@ -462,12 +463,13 @@ fn type_name(k: Kind) -> &'static str {
         Kind::MusicAlbum => "MusicAlbum",
         Kind::Audio => "Audio",
         Kind::AudioBook => "AudioBook",
+        Kind::Video => "Video",
     }
 }
 
 fn media_type(k: Kind) -> MediaType {
     match k {
-        Kind::Movie | Kind::Episode => MediaType::Video,
+        Kind::Movie | Kind::Episode | Kind::Video => MediaType::Video,
         Kind::Audio | Kind::AudioBook => MediaType::Audio,
         _ => MediaType::Unknown,
     }
@@ -532,6 +534,7 @@ fn dto(app: &App, cat: &Catalog, it: &Item, full: bool) -> BaseItemDto {
             ViewKind::Shows => CollectionType::Tvshows,
             ViewKind::Music => CollectionType::Music,
             ViewKind::Books => CollectionType::Books,
+            ViewKind::HomeVideos => CollectionType::Homevideos,
         });
         d.display_preferences_id = Some(it.id.to_string());
     }
@@ -567,7 +570,7 @@ fn dto(app: &App, cat: &Catalog, it: &Item, full: bool) -> BaseItemDto {
         d.path = Some(f.path.clone());
         d.has_subtitles = Some(!it.subtitles.is_empty());
         d.media_source_count = Some(1);
-        if matches!(it.kind, Kind::Movie | Kind::Episode) {
+        if matches!(it.kind, Kind::Movie | Kind::Episode | Kind::Video) {
             d.video_type = Some(VideoType::VideoFile);
         }
         if full {
@@ -718,7 +721,7 @@ fn media_source(app: &App, it: &Item, probe: Option<&Probe>, play: Option<&Play>
         bitrate,
         required_http_headers: Some(BTreeMap::new()),
         transcoding_sub_protocol: MediaStreamProtocol::Http,
-        video_type: if matches!(it.kind, Kind::Movie | Kind::Episode) { Some(VideoType::VideoFile) } else { None },
+        video_type: if matches!(it.kind, Kind::Movie | Kind::Episode | Kind::Video) { Some(VideoType::VideoFile) } else { None },
         ..Default::default()
     };
     if let Some(p) = probe {
@@ -854,7 +857,7 @@ fn items(app: &App, cat: &Catalog, q: &Query) -> BaseItemDtoQueryResult {
         let Some(it) = cat.items.get(id) else { return false };
         let t = type_name(it.kind).to_lowercase();
         let p = played.get(id).cloned().unwrap_or_default();
-        include.as_ref().is_none_or(|inc| inc.contains(&t) || (inc.contains(&"video".to_string()) && matches!(it.kind, Kind::Movie | Kind::Episode)))
+        include.as_ref().is_none_or(|inc| inc.contains(&t) || (inc.contains(&"video".to_string()) && matches!(it.kind, Kind::Movie | Kind::Episode | Kind::Video)))
             && !exclude.contains(&t)
             && media.as_ref().is_none_or(|m| m.contains(&format!("{:?}", media_type(it.kind)).to_lowercase()))
             && search.as_ref().is_none_or(|s| it.name.to_lowercase().contains(s.as_str()))

@@ -40,10 +40,10 @@ data class Sub(val file: MediaFile, val format: String, val language: String?, v
 /** A picture: its small block and its whole content. */
 data class Img(val ns: String, val thumb: String, val full: String)
 
-enum class Kind { MOVIES, SHOWS, MUSIC, BOOKS, MOVIE, SERIES, SEASON, EPISODE, ARTIST, ALBUM, TRACK, BOOK;
+enum class Kind { MOVIES, SHOWS, MUSIC, BOOKS, VIDEOS, MOVIE, SERIES, SEASON, EPISODE, ARTIST, ALBUM, TRACK, BOOK, VIDEO;
 
-    val playable: Boolean get() = this == MOVIE || this == EPISODE || this == TRACK || this == BOOK
-    val video: Boolean get() = this == MOVIE || this == EPISODE
+    val playable: Boolean get() = this == MOVIE || this == EPISODE || this == TRACK || this == BOOK || this == VIDEO
+    val video: Boolean get() = this == MOVIE || this == EPISODE || this == VIDEO
     /** Shown as a tall poster (else square, as a cover). */
     val tall: Boolean get() = this == MOVIE || this == SERIES || this == SEASON || this == EPISODE
 
@@ -53,6 +53,8 @@ enum class Kind { MOVIES, SHOWS, MUSIC, BOOKS, MOVIE, SERIES, SEASON, EPISODE, A
             "shows" -> SHOWS
             "music" -> MUSIC
             "books" -> BOOKS
+            "homevideos" -> VIDEOS
+            "video" -> VIDEO
             "movie" -> MOVIE
             "series" -> SERIES
             "season" -> SEASON

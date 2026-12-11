@@ -69,6 +69,7 @@ object Playlist {
                     Kind.MOVIE -> MediaMetadata.MEDIA_TYPE_MOVIE
                     Kind.EPISODE -> MediaMetadata.MEDIA_TYPE_TV_SHOW
                     Kind.BOOK -> MediaMetadata.MEDIA_TYPE_AUDIO_BOOK
+                    Kind.VIDEO -> MediaMetadata.MEDIA_TYPE_VIDEO
                     else -> MediaMetadata.MEDIA_TYPE_MUSIC
                 },
             )
