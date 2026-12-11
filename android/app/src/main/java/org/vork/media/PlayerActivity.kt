@@ -91,7 +91,9 @@ class PlayerActivity : ComponentActivity() {
             override fun onTrackSelectionParametersChanged(parameters: androidx.media3.common.TrackSelectionParameters) {
                 val picked = parameters.overrides.values.firstOrNull { it.type == C.TRACK_TYPE_TEXT }
                 val off = C.TRACK_TYPE_TEXT in parameters.disabledTrackTypes ||
-                    (picked == null && parameters.ignoredTextSelectionFlags and C.SELECTION_FLAG_DEFAULT != 0)
+                    // The player's "None" ignores every flag but forced (default is
+                    // always ignored here, so it tells nothing).
+                    (picked == null && parameters.ignoredTextSelectionFlags and C.SELECTION_FLAG_AUTOSELECT != 0)
                 if (off) {
                     Media.subtitleLanguage = ""
                     return

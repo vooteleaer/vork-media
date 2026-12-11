@@ -19,7 +19,7 @@ val released = git("describe", "--exact-match", "--tags", "HEAD") == "v$workspac
 
 android {
     namespace = "org.vork.media"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "org.vork.media"
@@ -60,4 +60,5 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.ui)
+    implementation(libs.media3.ffmpeg)
 }

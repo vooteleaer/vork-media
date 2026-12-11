@@ -18,6 +18,7 @@ import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -90,7 +91,11 @@ object Playlist {
             // A minute ahead, half a minute before it starts again after running dry.
             .setBufferDurationsMs(30_000, 60_000, 2_500, 5_000)
             .build()
-        return ExoPlayer.Builder(context)
+        // The device's own decoders first, FFmpeg's for sound they don't know (AC-3, DTS…).
+        val renderers = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+        return ExoPlayer.Builder(context, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(Sources.Factory(), extractors))
             .setLoadControl(load)
             .setAudioAttributes(
@@ -102,12 +107,14 @@ object Playlist {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
             .apply {
-                // Subtitles in the language last picked, else the device's; none if none was picked.
+                // Subtitles in the language last picked, else the device's; never
+                // just because a file marks a track default (only forced ones show
+                // unasked), and none at all once they were turned off.
                 val lang = Media.subtitleLanguage
-                trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
-                    if (lang == "") setPreferredTextLanguage(null).setIgnoredTextSelectionFlags(C.SELECTION_FLAG_FORCED.inv())
-                    else setPreferredTextLanguage(lang ?: Locale.getDefault().language)
-                }.build()
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .setPreferredTextLanguage(if (lang == "") null else lang ?: Locale.getDefault().language)
+                    .build()
             }
     }
 }
