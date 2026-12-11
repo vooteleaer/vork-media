@@ -112,7 +112,7 @@ object Downloads {
         val have = (if (part.exists()) part.length() else 0L) / piece * piece
         val free = StatFs(dir.path).availableBytes
         if (free < size - have + (256L shl 20)) {
-            error = "Not enough room for ${item.name}: it needs ${(size - have) shr 20} MB, ${free shr 20} MB free"
+            error = tr(R.string.no_room, item.name, (size - have) shr 20, free shr 20)
             progress.remove(id)
             return@withContext
         }
@@ -129,7 +129,7 @@ object Downloads {
                 val data = runCatching { ahead.remove(n)!!.get(130, TimeUnit.SECONDS) }.getOrNull()
                 if (data == null || data.isEmpty()) {
                     ahead.values.forEach { it.cancel(false) }
-                    error = "${item.name} stopped: no node that has it answered"
+                    error = tr(R.string.download_stopped, item.name)
                     progress.remove(id)
                     return@withContext
                 }
@@ -160,8 +160,8 @@ class DownloadService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW))
-        val first = notification("Downloading…", 0f)
+        if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.downloads), NotificationManager.IMPORTANCE_LOW))
+        val first = notification(getString(R.string.downloading_dots), 0f)
         if (Build.VERSION.SDK_INT >= 29) startForeground(ID, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(ID, first)
         if (job?.isActive != true) job = scope.launch {
             while (true) {
@@ -185,7 +185,7 @@ class DownloadService : Service() {
     private fun notification(text: String, p: Float): Notification {
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
         return b.setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Downloading")
+            .setContentTitle(getString(R.string.downloading))
             .setContentText(text)
             .setProgress(1000, (p * 1000).toInt(), false)
             .setOngoing(true)

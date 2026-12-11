@@ -73,14 +73,14 @@ fun App() {
         Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             val context = androidx.compose.ui.platform.LocalContext.current
             when (problem) {
-                Vork.Problem.NOT_INSTALLED -> Setup("Media plays what's in your vØrk storage libraries. Install vØrk storage (and vØrk) on this device first.", null) {}
-                Vork.Problem.NOT_LET_IN -> Setup("Let Media use your libraries: vØrk storage asks which ones.", "Choose libraries") { letIn.launch(Vork.letIn()) }
-                Vork.Problem.NOT_RUNNING -> Setup("vØrk storage isn't running. Start it, and Media goes on by itself.", "Open vØrk storage") {
+                Vork.Problem.NOT_INSTALLED -> Setup(tr(R.string.not_installed), null) {}
+                Vork.Problem.NOT_LET_IN -> Setup(tr(R.string.not_let_in), tr(R.string.choose_libraries)) { letIn.launch(Vork.letIn()) }
+                Vork.Problem.NOT_RUNNING -> Setup(tr(R.string.not_running), tr(R.string.open_storage)) {
                     Vork.open(context)?.let { context.startActivity(it) }
                 }
                 null -> {
                     CircularProgressIndicator()
-                    Text(if (Media.error.isNotEmpty()) Media.error else "Reading your libraries…", Modifier.padding(top = 16.dp))
+                    Text(if (Media.error.isNotEmpty()) Media.error else tr(R.string.reading), Modifier.padding(top = 16.dp))
                 }
             }
         }
@@ -98,7 +98,7 @@ fun App() {
             ) {
                 androidx.compose.material3.Icon(
                     androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = tr(R.string.back),
                 )
             }
         }

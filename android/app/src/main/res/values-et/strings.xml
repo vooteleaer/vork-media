@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="played">Vaadatud</string>
+    <string name="downloaded">Alla laaditud</string>
+    <string name="all_n">Kõik %d</string>
+    <string name="now_playing">Praegu mängib</string>
+    <string name="downloads">Allalaadimised</string>
+    <string name="read_again">Loe uuesti</string>
+    <string name="settings">Seaded</string>
+    <string name="continue_">Jätka</string>
+    <string name="next_up">Järgmisena</string>
+    <string name="films">Filmid</string>
+    <string name="series">Sarjad</string>
+    <string name="music">Muusika</string>
+    <string name="albums">Albumid</string>
+    <string name="audiobooks">Audioraamatud</string>
+    <string name="nothing_to_play">Siin pole veel midagi mängida: teekides, mida Media tohib kasutada, pole filme, sarju, muusikat ega audioraamatuid. Vali seadetes teised.</string>
+    <string name="gone">Seda pole enam sinu teekides.</string>
+    <string name="download"> Laadi alla</string>
+    <string name="remove_download"> Eemalda allalaadimine</string>
+    <string name="downloading_stop">Laadin alla %d %% · Peata</string>
+    <string name="resume_from"> Jätka kohast %s</string>
+    <string name="from_start"> Algusest</string>
+    <string name="play"> Mängi</string>
+    <string name="mark_unplayed"> Märgi vaatamata</string>
+    <string name="mark_played"> Märgi vaadatuks</string>
+    <string name="subtitles_list">Subtiitrid: %s</string>
+    <string name="all_of">Kogu %s</string>
+    <string name="resume_ep" formatted="false"> Jätka S%02dE%02d</string>
+    <string name="play_ep" formatted="false"> Mängi S%02dE%02d</string>
+    <string name="watch_again_from" formatted="false"> Vaata uuesti alates S%02dE%02d</string>
+    <string name="shuffle"> Juhuslikult</string>
+    <string name="songs">%d lugu</string>
+    <string name="nothing_downloaded">Midagi pole alla laaditud. Filmi, osa, terve sarja, albumi või raamatu saab hoida selles seadmes: selle lehel „Laadi alla“. Siis mängib see siit, ka ilma võrguta.</string>
+    <string name="libraries">Teegid</string>
+    <string name="libraries_about">Media näeb teeke, mida vØrk storage lubab tal kasutada.</string>
+    <string name="read_only">%s  (ainult lugemiseks)</string>
+    <string name="choose_libraries">Vali teegid</string>
+    <string name="state_title">Kus hoitakse, mida oled vaadanud</string>
+    <string name="state_about">Kui kaugele jõudsid igas filmis, osas ja raamatus. Kui see on teegis, jätkavad su teised seadmed sealt, kus see seade pooleli jäi; iga asja kohta on selles teegis üks kirje.</string>
+    <string name="only_this_device">Ainult selles seadmes</string>
+    <string name="subtitles">Subtiitrid</string>
+    <string name="subtitles_about">Mis keeles subtiitrid tulevad ise sisse. Kui valid video ajal teised, muutub ka see.</string>
+    <string name="off">Väljas</string>
+    <string name="device_language">Seadme keel (%s)</string>
+    <string name="not_installed">Media mängib seda, mis on sinu vØrk storage\'i teekides. Paigalda enne sellesse seadmesse vØrk storage (ja vØrk).</string>
+    <string name="not_let_in">Luba Medial su teeke kasutada: vØrk storage küsib, milliseid.</string>
+    <string name="not_running">vØrk storage ei tööta. Käivita see ja Media jätkab ise.</string>
+    <string name="open_storage">Ava vØrk storage</string>
+    <string name="reading">Loen su teeke…</string>
+    <string name="back">Tagasi</string>
+    <string name="no_room">%1$s ei mahu: vaja on %2$d MB, vaba on %3$d MB</string>
+    <string name="download_stopped">%s peatus: ükski sõlm, kus see on, ei vastanud</string>
+    <string name="downloading">Laadin alla</string>
+    <string name="downloading_dots">Laadin alla…</string>
+    <string name="forced">sunnitud</string>
+    <string name="why">Media mängib sinu teekides olevaid filme, sarju, muusikat ja audioraamatuid. Ta kirjutab ainult, kui kaugele sa vaatasid või kuulasid, et su teised seadmed sealt jätkaksid.</string>
+</resources>

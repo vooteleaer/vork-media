@@ -70,7 +70,7 @@ class PlayerActivity : ComponentActivity() {
         val dp = resources.displayMetrics.density
         val back = ImageButton(this).apply {
             setImageResource(R.drawable.ic_back)
-            contentDescription = "Back"
+            contentDescription = getString(R.string.back)
             setBackgroundResource(android.R.color.transparent)
             setPadding((12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt())
             setOnClickListener { finish() }

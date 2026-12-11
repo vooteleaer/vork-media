@@ -1,4 +1,59 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Media</string>
+    <string name="played">Played</string>
+    <string name="downloaded">Downloaded</string>
+    <string name="all_n">All %d</string>
+    <string name="now_playing">Now playing</string>
+    <string name="downloads">Downloads</string>
+    <string name="read_again">Read again</string>
+    <string name="settings">Settings</string>
+    <string name="continue_">Continue</string>
+    <string name="next_up">Next up</string>
+    <string name="films">Films</string>
+    <string name="series">Series</string>
+    <string name="music">Music</string>
+    <string name="albums">Albums</string>
+    <string name="audiobooks">Audiobooks</string>
+    <string name="nothing_to_play">Nothing to play yet: the libraries Media may use have no films, series, music or audiobooks. Choose others in Settings.</string>
+    <string name="gone">This is gone from your libraries.</string>
+    <string name="download"> Download</string>
+    <string name="remove_download"> Remove download</string>
+    <string name="downloading_stop">Downloading %d %% · Stop</string>
+    <string name="resume_from"> Resume from %s</string>
+    <string name="from_start"> From the start</string>
+    <string name="play"> Play</string>
+    <string name="mark_unplayed"> Mark unplayed</string>
+    <string name="mark_played"> Mark played</string>
+    <string name="subtitles_list">Subtitles: %s</string>
+    <string name="all_of">All of %s</string>
+    <string name="resume_ep" formatted="false"> Resume S%02dE%02d</string>
+    <string name="play_ep" formatted="false"> Play S%02dE%02d</string>
+    <string name="watch_again_from" formatted="false"> Watch again from S%02dE%02d</string>
+    <string name="shuffle"> Shuffle</string>
+    <string name="songs">%d songs</string>
+    <string name="nothing_downloaded">Nothing downloaded. A film, an episode, a whole series, an album or a book can be kept on this device: Download on its page. Then it plays from here, without the network.</string>
+    <string name="libraries">Libraries</string>
+    <string name="libraries_about">Media sees the libraries vØrk storage lets it use.</string>
+    <string name="read_only">%s  (read only)</string>
+    <string name="choose_libraries">Choose libraries</string>
+    <string name="state_title">Where it keeps what you\'ve watched</string>
+    <string name="state_about">How far you got in each film, episode and book. Kept in a library, your other devices continue where this one stopped; it\'s a record per item in that library.</string>
+    <string name="only_this_device">Only on this device</string>
+    <string name="subtitles">Subtitles</string>
+    <string name="subtitles_about">Which language\'s subtitles come on by themselves. Picking others while a video plays changes this too.</string>
+    <string name="off">Off</string>
+    <string name="device_language">The device\'s language (%s)</string>
+    <string name="not_installed">Media plays what\'s in your vØrk storage libraries. Install vØrk storage (and vØrk) on this device first.</string>
+    <string name="not_let_in">Let Media use your libraries: vØrk storage asks which ones.</string>
+    <string name="not_running">vØrk storage isn\'t running. Start it, and Media goes on by itself.</string>
+    <string name="open_storage">Open vØrk storage</string>
+    <string name="reading">Reading your libraries…</string>
+    <string name="back">Back</string>
+    <string name="no_room">Not enough room for %1$s: it needs %2$d MB, %3$d MB free</string>
+    <string name="download_stopped">%s stopped: no node that has it answered</string>
+    <string name="downloading">Downloading</string>
+    <string name="downloading_dots">Downloading…</string>
+    <string name="forced">forced</string>
+    <string name="why">Media plays the films, series, music and audiobooks in your libraries. It writes only how far you watched or listened, so your other devices continue from there.</string>
 </resources>

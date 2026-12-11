@@ -25,10 +25,16 @@ data class MediaFile(val ns: String, val cap: String, val size: Long, val contai
     }
 }
 
+/** The app, for its texts in the device's language (set by [Media.start]). */
+lateinit var appContext: Context
+
+/** Text `id` in the device's language (English where there's no translation). */
+fun tr(id: Int, vararg args: Any): String = appContext.getString(id, *args)
+
 /** A subtitle file beside a video. */
 data class Sub(val file: MediaFile, val format: String, val language: String?, val forced: Boolean, val hearingImpaired: Boolean) {
     val label: String
-        get() = listOfNotNull(language?.let { java.util.Locale(it).getDisplayLanguage(java.util.Locale.ENGLISH).ifEmpty { it } } ?: "Subtitles", "forced".takeIf { forced }, "SDH".takeIf { hearingImpaired }).joinToString(" · ")
+        get() = listOfNotNull(language?.let { java.util.Locale(it).displayLanguage.ifEmpty { it } } ?: tr(R.string.subtitles), tr(R.string.forced).takeIf { forced }, "SDH".takeIf { hearingImpaired }).joinToString(" · ")
 }
 
 /** A picture: its small block and its whole content. */
@@ -179,6 +185,7 @@ object Media {
     private val syncing = Mutex()
 
     fun start(context: Context) {
+        appContext = context.applicationContext
         this.context = context.applicationContext
         loadLocalPlays()
         Downloads.start(context)

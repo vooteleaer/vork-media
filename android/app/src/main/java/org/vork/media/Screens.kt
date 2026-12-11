@@ -139,8 +139,8 @@ fun Card(item: Item, width: Dp = CARD, focus: FocusRequester? = null, onClick: (
             if (play != null && play.resumable) {
                 LinearProgressIndicator(progress = { play.progress }, Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp))
             }
-            if (done) Icon(Icons.Filled.CheckCircle, "Played", Modifier.align(Alignment.TopEnd).padding(6.dp), tint = MaterialTheme.colorScheme.primary)
-            if (Downloads.state(item) == 1f) Icon(Icons.Filled.DownloadDone, "Downloaded", Modifier.align(Alignment.TopStart).padding(6.dp), tint = Color.White)
+            if (done) Icon(Icons.Filled.CheckCircle, tr(R.string.played), Modifier.align(Alignment.TopEnd).padding(6.dp), tint = MaterialTheme.colorScheme.primary)
+            if (Downloads.state(item) == 1f) Icon(Icons.Filled.DownloadDone, tr(R.string.downloaded), Modifier.align(Alignment.TopStart).padding(6.dp), tint = Color.White)
         }
         Text(item.name, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
         val sub = item.subtitle
@@ -153,7 +153,7 @@ private fun RowOf(title: String, items: List<Item>, go: (Screen) -> Unit, all: S
     if (items.isEmpty()) return
     Row(Modifier.padding(start = 24.dp, top = 20.dp, end = 24.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-        if (all != null) OutlinedButton(onClick = { go(all) }, Modifier.focusRing()) { Text("All ${items.size}") }
+        if (all != null) OutlinedButton(onClick = { go(all) }, Modifier.focusRing()) { Text(tr(R.string.all_n, items.size)) }
     }
     LazyRow(contentPadding = PaddingValues(horizontal = 18.dp)) {
         items(items.take(40), key = { it.id }) { item ->
@@ -174,10 +174,10 @@ fun Home(go: (Screen) -> Unit) {
         item {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, top = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("vØrk Media", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                IconButton(onClick = { PlayerActivity.nowPlaying(context) }, Modifier.focusRing()) { Icon(Icons.Filled.Headphones, "Now playing") }
-                IconButton(onClick = { go(Screen.Downloaded) }, Modifier.focusRing()) { Icon(Icons.Filled.Download, "Downloads") }
-                IconButton(onClick = { scope.launch { Media.load() } }, Modifier.focusRing()) { Icon(Icons.Filled.Refresh, "Read again") }
-                IconButton(onClick = { go(Screen.Settings) }, Modifier.focusRing()) { Icon(Icons.Filled.Settings, "Settings") }
+                IconButton(onClick = { PlayerActivity.nowPlaying(context) }, Modifier.focusRing()) { Icon(Icons.Filled.Headphones, tr(R.string.now_playing)) }
+                IconButton(onClick = { go(Screen.Downloaded) }, Modifier.focusRing()) { Icon(Icons.Filled.Download, tr(R.string.downloads)) }
+                IconButton(onClick = { scope.launch { Media.load() } }, Modifier.focusRing()) { Icon(Icons.Filled.Refresh, tr(R.string.read_again)) }
+                IconButton(onClick = { go(Screen.Settings) }, Modifier.focusRing()) { Icon(Icons.Filled.Settings, tr(R.string.settings)) }
             }
             if (Media.error.isNotEmpty()) Text(Media.error, Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
@@ -188,19 +188,19 @@ fun Home(go: (Screen) -> Unit) {
         val albums = Media.all(Kind.MUSIC, Kind.ALBUM)
         val books = Media.all(Kind.BOOKS, Kind.BOOK)
         val rows = listOf(
-            Triple("Continue", continuing, null),
-            Triple("Next up", next, null),
-            Triple("Films", films, Screen.All(Kind.MOVIES, Kind.MOVIE, "Films")),
-            Triple("Series", series, Screen.All(Kind.SHOWS, Kind.SERIES, "Series")),
-            Triple("Music", albums, Screen.All(Kind.MUSIC, Kind.ALBUM, "Albums")),
-            Triple("Audiobooks", books, Screen.All(Kind.BOOKS, Kind.BOOK, "Audiobooks")),
+            Triple(tr(R.string.continue_), continuing, null),
+            Triple(tr(R.string.next_up), next, null),
+            Triple(tr(R.string.films), films, Screen.All(Kind.MOVIES, Kind.MOVIE, tr(R.string.films))),
+            Triple(tr(R.string.series), series, Screen.All(Kind.SHOWS, Kind.SERIES, tr(R.string.series))),
+            Triple(tr(R.string.music), albums, Screen.All(Kind.MUSIC, Kind.ALBUM, tr(R.string.albums))),
+            Triple(tr(R.string.audiobooks), books, Screen.All(Kind.BOOKS, Kind.BOOK, tr(R.string.audiobooks))),
         ).filter { it.second.isNotEmpty() }
         rows.forEachIndexed { i, (title, list, all) ->
             item(key = title) { RowOf(title, list, go, all, if (i == 0) first else null) }
         }
         if (rows.isEmpty()) item {
             Text(
-                "Nothing to play yet: the libraries Media may use have no films, series, music or audiobooks. Choose others in Settings.",
+                tr(R.string.nothing_to_play),
                 Modifier.padding(24.dp),
             )
         }
@@ -226,7 +226,7 @@ fun AllOf(s: Screen.All, go: (Screen) -> Unit) {
 @Composable
 fun Details(id: String, go: (Screen) -> Unit) {
     val item = Media.item(id) ?: run {
-        Text("This is gone from your libraries.", Modifier.padding(24.dp))
+        Text(tr(R.string.gone), Modifier.padding(24.dp))
         return
     }
     when (item.kind) {
@@ -277,13 +277,13 @@ private fun DownloadButton(item: Item) {
     when {
         state == null -> OutlinedButton(onClick = { Downloads.download(item) }, Modifier.focusRing()) {
             Icon(Icons.Filled.Download, null)
-            Text(" Download")
+            Text(tr(R.string.download))
         }
         state >= 1f -> OutlinedButton(onClick = { Downloads.remove(item) }, Modifier.focusRing()) {
             Icon(Icons.Filled.Delete, null)
-            Text(" Remove download")
+            Text(tr(R.string.remove_download))
         }
-        else -> OutlinedButton(onClick = { Downloads.remove(item) }, Modifier.focusRing()) { Text("Downloading ${(state * 100).toInt()} % · Stop") }
+        else -> OutlinedButton(onClick = { Downloads.remove(item) }, Modifier.focusRing()) { Text(tr(R.string.downloading_stop, (state * 100).toInt())) }
     }
 }
 
@@ -299,16 +299,16 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
                     if (play != null && play.resumable) {
                         Button(onClick = { PlayerActivity.play(context, item) }, Modifier.focusRing().focusRequester(focus)) {
                             Icon(Icons.Filled.PlayArrow, null)
-                            Text(" Resume from ${duration(play.positionMs / 1000)}")
+                            Text(tr(R.string.resume_from, duration(play.positionMs / 1000)))
                         }
                         OutlinedButton(onClick = { PlayerActivity.play(context, item, from = 0) }, Modifier.focusRing()) {
                             Icon(Icons.Filled.Replay, null)
-                            Text(" From the start")
+                            Text(tr(R.string.from_start))
                         }
                     } else {
                         Button(onClick = { PlayerActivity.play(context, item, from = 0) }, Modifier.focusRing().focusRequester(focus)) {
                             Icon(Icons.Filled.PlayArrow, null)
-                            Text(" Play")
+                            Text(tr(R.string.play))
                         }
                     }
                 }
@@ -318,20 +318,20 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
                     val played = play?.played == true
                     OutlinedButton(onClick = { Media.markPlayed(item, !played) }, Modifier.focusRing()) {
                         Icon(Icons.Filled.CheckCircle, null)
-                        Text(if (played) " Mark unplayed" else " Mark played")
+                        Text(tr(if (played) R.string.mark_unplayed else R.string.mark_played))
                     }
                 }
                 if (Downloads.error.isNotEmpty()) Text(Downloads.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(16.dp))
                 val f = item.file
-                if (item.subtitles.isNotEmpty()) Text("Subtitles: " + item.subtitles.joinToString(", ") { it.label }, style = MaterialTheme.typography.bodyMedium)
+                if (item.subtitles.isNotEmpty()) Text(tr(R.string.subtitles_list, item.subtitles.joinToString(", ") { it.label }), style = MaterialTheme.typography.bodyMedium)
                 if (f != null) Text(
                     "${f.container.uppercase()} · ${size(f.size)} · ${f.ns}",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (item.kind == Kind.EPISODE && item.seriesId != null) {
                     Spacer(Modifier.height(12.dp))
-                    OutlinedButton(onClick = { go(Screen.Details(item.seriesId)) }, Modifier.focusRing()) { Text("All of ${item.seriesName}") }
+                    OutlinedButton(onClick = { go(Screen.Details(item.seriesId)) }, Modifier.focusRing()) { Text(tr(R.string.all_of, item.seriesName ?: "")) }
                 }
             }
         }
@@ -354,11 +354,11 @@ private fun SeriesDetails(item: Item, go: (Screen) -> Unit) {
                 val first = Media.episodesOf(series.id).firstOrNull()
                 if (next != null) Button(onClick = { PlayerActivity.play(context, next) }, Modifier.focusRing().focusRequester(focus)) {
                     Icon(Icons.Filled.PlayArrow, null)
-                    Text(" " + (if (Media.plays[next.id]?.resumable == true) "Resume" else "Play") + " S%02dE%02d".format(next.parentIndex ?: 0, next.index ?: 0))
+                    Text(tr(if (Media.plays[next.id]?.resumable == true) R.string.resume_ep else R.string.play_ep, next.parentIndex ?: 0, next.index ?: 0))
                 } else if (first != null) Button(onClick = { PlayerActivity.play(context, first, from = 0) }, Modifier.focusRing().focusRequester(focus)) {
                     // All seen: once more from the first episode.
                     Icon(Icons.Filled.Replay, null)
-                    Text(" Watch again from S%02dE%02d".format(first.parentIndex ?: 0, first.index ?: 0))
+                    Text(tr(R.string.watch_again_from, first.parentIndex ?: 0, first.index ?: 0))
                 }
                 Spacer(Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -394,8 +394,8 @@ private fun EpisodeRow(e: Item, onClick: () -> Unit) {
             if (play != null && play.resumable) LinearProgressIndicator(progress = { play.progress }, Modifier.fillMaxWidth(0.5f).padding(top = 4.dp))
         }
         e.durationMs?.let { Text(duration(it / 1000), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        if (Downloads.state(e) == 1f) Icon(Icons.Filled.DownloadDone, "Downloaded", Modifier.padding(start = 8.dp))
-        if (play?.played == true) Icon(Icons.Filled.CheckCircle, "Played", Modifier.padding(start = 8.dp), tint = MaterialTheme.colorScheme.primary)
+        if (Downloads.state(e) == 1f) Icon(Icons.Filled.DownloadDone, tr(R.string.downloaded), Modifier.padding(start = 8.dp))
+        if (play?.played == true) Icon(Icons.Filled.CheckCircle, tr(R.string.played), Modifier.padding(start = 8.dp), tint = MaterialTheme.colorScheme.primary)
     }
 }
 
@@ -410,16 +410,16 @@ private fun AlbumDetails(item: Item) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { tracks.firstOrNull()?.let { PlayerActivity.play(context, it, 0, tracks) } }, Modifier.focusRing().focusRequester(focus)) {
                         Icon(Icons.Filled.PlayArrow, null)
-                        Text(" Play")
+                        Text(tr(R.string.play))
                     }
                     OutlinedButton(onClick = { val s = tracks.shuffled(); s.firstOrNull()?.let { PlayerActivity.play(context, it, 0, s) } }, Modifier.focusRing()) {
                         Icon(Icons.Filled.Shuffle, null)
-                        Text(" Shuffle")
+                        Text(tr(R.string.shuffle))
                     }
                     DownloadButton(item)
                 }
                 val total = tracks.sumOf { it.durationMs ?: 0 } / 1000
-                Text("${tracks.size} songs" + (if (total > 0) " · ${duration(total)}" else ""), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr(R.string.songs, tracks.size) + (if (total > 0) " · ${duration(total)}" else ""), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         items(tracks, key = { it.id }) { t ->
@@ -433,10 +433,10 @@ private fun AlbumDetails(item: Item) {
 fun DownloadsScreen(go: (Screen) -> Unit) {
     val list = Downloads.items()
     Column(Modifier.fillMaxSize()) {
-        Text("Downloads", Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
+        Text(tr(R.string.downloads), Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
         if (Downloads.error.isNotEmpty()) Text(Downloads.error, Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error)
         if (list.isEmpty()) Text(
-            "Nothing downloaded. A film, an episode, a whole series, an album or a book can be kept on this device: Download on its page. Then it plays from here, without the network.",
+            tr(R.string.nothing_downloaded),
             Modifier.padding(24.dp),
         )
         LazyVerticalGrid(GridCells.Adaptive(CARD), contentPadding = PaddingValues(horizontal = 18.dp)) {
@@ -458,23 +458,23 @@ fun SettingsScreen(letIn: () -> Unit) {
     var subtitles by remember { mutableStateOf(Media.subtitleLanguage?.let { if (it.isEmpty()) it else Media.language(it) }) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp)) {
         item {
-            Text("Settings", style = MaterialTheme.typography.headlineSmall)
+            Text(tr(R.string.settings), style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(16.dp))
-            Text("Libraries", style = MaterialTheme.typography.titleMedium)
-            Text("Media sees the libraries vØrk storage lets it use.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr(R.string.libraries), style = MaterialTheme.typography.titleMedium)
+            Text(tr(R.string.libraries_about), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(Media.libraries, key = { it.name }) { l ->
-            Text("${l.name}" + if (l.writable) "" else "  (read only)", Modifier.padding(vertical = 4.dp))
+            Text(if (l.writable) l.name else tr(R.string.read_only, l.name), Modifier.padding(vertical = 4.dp))
         }
         item {
-            Button(onClick = letIn, Modifier.padding(top = 8.dp)) { Text("Choose libraries") }
+            Button(onClick = letIn, Modifier.padding(top = 8.dp)) { Text(tr(R.string.choose_libraries)) }
             Spacer(Modifier.height(24.dp))
-            Text("Where it keeps what you've watched", style = MaterialTheme.typography.titleMedium)
+            Text(tr(R.string.state_title), style = MaterialTheme.typography.titleMedium)
             Text(
-                "How far you got in each film, episode and book. Kept in a library, your other devices continue where this one stopped; it's a record per item in that library.",
+                tr(R.string.state_about),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            ChoiceRow("Only on this device", state == null) {
+            ChoiceRow(tr(R.string.only_this_device), state == null) {
                 state = null
                 Media.stateLibrary = null
             }
@@ -488,9 +488,9 @@ fun SettingsScreen(letIn: () -> Unit) {
         }
         item {
             Spacer(Modifier.height(24.dp))
-            Text("Subtitles", style = MaterialTheme.typography.titleMedium)
+            Text(tr(R.string.subtitles), style = MaterialTheme.typography.titleMedium)
             Text(
-                "Which language's subtitles come on by themselves. Picking others while a video plays changes this too.",
+                tr(R.string.subtitles_about),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -500,11 +500,11 @@ fun SettingsScreen(letIn: () -> Unit) {
             val languages = remember {
                 (java.util.Locale.getISOLanguages().toList() + Media.items.values.flatMap { it.subtitles.mapNotNull { s -> s.language } })
                     .map { Media.language(it) }.distinct()
-                    .map { it to java.util.Locale(it).getDisplayLanguage(java.util.Locale.ENGLISH).replaceFirstChar { c -> c.uppercase() } }
+                    .map { it to java.util.Locale(it).displayLanguage.replaceFirstChar { c -> c.uppercase() } }
                     .filter { (code, name) -> name.isNotEmpty() && !name.equals(code, ignoreCase = true) }
                     .sortedBy { it.second.lowercase() }
             }
-            val choices = listOf("" to "Off", null to "The device's language (${java.util.Locale(device).getDisplayLanguage(java.util.Locale.ENGLISH)})") + languages
+            val choices = listOf("" to tr(R.string.off), null to tr(R.string.device_language, java.util.Locale(device).displayLanguage)) + languages
             var open by remember { mutableStateOf(false) }
             Box(Modifier.padding(top = 8.dp)) {
                 OutlinedButton(onClick = { open = true }, modifier = Modifier.focusRing()) {

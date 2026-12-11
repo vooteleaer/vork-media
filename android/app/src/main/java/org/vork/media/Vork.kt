@@ -118,7 +118,7 @@ object Vork {
         .setPackage(PACKAGE)
         .putExtra("for", "media")
         .putExtra("write", true)
-        .putExtra("why", "Media plays the films, series, music and audiobooks in your libraries. It writes only how far you watched or listened, so your other devices continue from there.")
+        .putExtra("why", tr(R.string.why))
 
     /** The vØrk storage app itself (its Announces, joining, settings). */
     fun open(context: Context): Intent? = context.packageManager.getLaunchIntentForPackage(PACKAGE)
