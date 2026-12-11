@@ -169,6 +169,9 @@ struct Patterns {
     quality: Regex,
     season_dir: Regex,
     track: Regex,
+    /// A phone's or camera's video by its name: `VID_20231201_…`, `PXL_…`,
+    /// `IMG_1234`, `20231201_123456`, `VID-20231201-WA0001`.
+    camera_file: Regex,
 }
 
 impl Patterns {
@@ -179,6 +182,7 @@ impl Patterns {
             quality: Regex::new(r"(?i)\s+(?:[\[(]?(?:WEB-?Rip|WEB-?DL|Blu-?Ray|BDRip|BRRip|HDTV|DVDRip|Remux|\d{3,4}p)\b).*$").unwrap(),
             season_dir: Regex::new(r"(?i)^(?:season\s*(\d+)|specials|s(\d+))$").unwrap(),
             track: Regex::new(r"^(?:(\d{1,2})-)?(\d{1,3})[\s._-]+(.+)$").unwrap(),
+            camera_file: Regex::new(r"(?i)^(?:(?:VID|IMG|PXL|MOV|MVI|DSC|DJI|GOPR|GX\d{2}|Screen[_ ]?Recording)[_-]?\d|\d{8}[_-]\d{6})").unwrap(),
         }
     }
 
@@ -190,6 +194,11 @@ impl Patterns {
             None => (s, None),
         }
     }
+}
+
+/// A folder's key: its library and path (`ns\0a/b`).
+fn folder_key(ns: &str, dirs: &[&str]) -> String {
+    format!("{ns}\u{0}{}", dirs.join("/"))
 }
 
 fn split_name(path: &str) -> (Vec<&str>, &str, String, String) {
@@ -213,6 +222,7 @@ impl Catalog {
         // item made from a folder stands for.
         let mut images: HashMap<String, Vec<(String, Image)>> = HashMap::new();
         let mut folder_of: HashMap<Guid, String> = HashMap::new();
+        let mut movies_by_folder: HashMap<String, Vec<(Guid, String)>> = HashMap::new();
         for (ns, records) in libraries {
             for r in records {
                 let Some(path) = attr_str(r, "path") else { continue };
@@ -229,7 +239,8 @@ impl Catalog {
                 };
                 let ticks = attr_num(r, "duration").map(|s| (s * 10_000_000.0) as i64);
                 let top = dirs.first().map(|d| d.to_lowercase()).unwrap_or_default();
-                let folder = dirs.join("/");
+                // A folder by library and path: two libraries' `Music/01` are two folders.
+                let folder = folder_key(ns, &dirs);
                 if IMAGE.contains(&ext.as_str()) {
                     let thumb = match attr(r, "block:thumb") {
                         Some(AttrValue::Int(i)) if *i > 0 => r.blocks.get(*i as usize).cloned(),
@@ -306,13 +317,17 @@ impl Catalog {
                     item.year = attr_num(r, "audio.year").map(|y| y as i32);
                     c.insert_under(item, album_id);
                 } else if VIDEO.contains(&ext.as_str()) {
+                    // A phone's or camera's own videos are vØrk Photos', not films.
+                    if attr(r, "taken").is_some() || attr(r, "camera").is_some() || p.camera_file.is_match(&stem) {
+                        continue;
+                    }
                     if let Some(ep) = p.episode.captures(&stem) {
                         let view = c.view(ViewKind::Shows);
                         let season_no: i32 = ep[1].parse().unwrap_or(1);
                         let episode_no: i32 = ep[2].parse().unwrap_or(0);
                         // The series is the folder above `Season N`/`Specials`, else the file's folder.
                         let (series_dir, series_folder) = match dirs.iter().rposition(|d| p.season_dir.is_match(d)) {
-                            Some(i) if i > 0 => (dirs[i - 1], dirs[..i].join("/")),
+                            Some(i) if i > 0 => (dirs[i - 1], folder_key(ns, &dirs[..i])),
                             _ => (dirs.last().copied().unwrap_or(&stem), folder.clone()),
                         };
                         let (series_name, series_year) = p.title_year(series_dir);
@@ -351,14 +366,29 @@ impl Catalog {
                         let (title, year) = p.title_year(name_from);
                         let mut item = c.file_item(id, Kind::Movie, title, view, file, ticks);
                         item.year = year;
-                        // A film alone in its folder: the folder's pictures are its own.
+                        // A film alone in its folder: the folder's pictures are its own
+                        // (one of several isn't, below).
                         if dirs.len() >= 2 {
                             folder_of.insert(id, folder.clone());
                         }
                         c.insert_under(item, view);
+                        movies_by_folder.entry(folder.clone()).or_default().push((id, stem.clone()));
                         videos_by_folder.entry(folder).or_default().push(id);
                     }
                 }
+            }
+        }
+        // Several films in one folder: each named by its own file, and the
+        // folder's pictures are none of theirs.
+        for list in movies_by_folder.values().filter(|l| l.len() > 1) {
+            for (id, stem) in list {
+                let (title, year) = p.title_year(stem);
+                if let Some(it) = c.items.get_mut(id) {
+                    it.sort_name = sort_name(&title);
+                    it.name = title;
+                    it.year = year;
+                }
+                folder_of.remove(id);
             }
         }
         // Subtitles go with the video in their folder whose file name they start with.
@@ -380,7 +410,7 @@ impl Catalog {
             if let Some(f) = &it.file {
                 let (dirs, _, stem, _) = split_name(&f.path);
                 let stem = stem.to_lowercase();
-                if let Some(list) = images.get(&dirs.join("/").to_lowercase()) {
+                if let Some(list) = images.get(&folder_key(&f.ns, &dirs).to_lowercase()) {
                     let own = [format!("{stem}-poster"), format!("{stem}-thumb"), stem.clone()];
                     it.image = own.iter().find_map(|n| list.iter().find(|(s, _)| s == n)).map(|(_, i)| i.clone());
                     it.backdrop = list.iter().find(|(s, _)| *s == format!("{stem}-fanart")).map(|(_, i)| i.clone());
@@ -550,6 +580,28 @@ mod tests {
         assert!(c.items.values().all(|i| i.kind != Kind::Movie || i.name != "poster"), "pictures aren't films");
         assert_eq!(c.views.len(), 4);
         assert_eq!(c.items[&c.views[0]].name, "Movies");
+    }
+
+    #[test]
+    fn photos_libraries_dont_mix_with_films() {
+        let photos = vec![
+            rec(1, "/2023/01/VID_20230101_120000.mp4", &[]),
+            rec(2, "/2023/01/clip with taken.mp4", &[("taken", AttrValue::Int(1))]),
+            rec(3, "/2023/01/cover.jpg", &[]),
+        ];
+        let films = vec![
+            rec(4, "/Holiday/Beach Day.mp4", &[]),
+            rec(5, "/Holiday/Mountain Day (2021).mkv", &[]),
+            rec(6, "/Holiday/folder.jpg", &[]),
+        ];
+        let music = vec![rec(7, "/2023/01/01 Song.mp3", &[])];
+        let c = Catalog::build(&[("photos".into(), photos), ("films".into(), films), ("music".into(), music)]);
+        let movies: Vec<&Item> = c.items.values().filter(|i| i.kind == Kind::Movie).collect();
+        let mut names: Vec<&str> = movies.iter().map(|i| i.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["Beach Day", "Mountain Day"], "camera videos left out; several films in a folder named by their files");
+        assert!(movies.iter().all(|i| i.image.is_none()), "a crowded folder's picture is none of its films'");
+        assert!(c.items.values().filter(|i| i.kind == Kind::MusicAlbum).all(|i| i.image.is_none()), "another library's picture isn't the album's");
     }
 
     #[test]
