@@ -28,7 +28,7 @@ data class MediaFile(val ns: String, val cap: String, val size: Long, val contai
 /** A subtitle file beside a video. */
 data class Sub(val file: MediaFile, val format: String, val language: String?, val forced: Boolean, val hearingImpaired: Boolean) {
     val label: String
-        get() = listOfNotNull(language?.let { java.util.Locale(it).displayLanguage.ifEmpty { it } } ?: "Subtitles", "forced".takeIf { forced }, "SDH".takeIf { hearingImpaired }).joinToString(" · ")
+        get() = listOfNotNull(language?.let { java.util.Locale(it).getDisplayLanguage(java.util.Locale.ENGLISH).ifEmpty { it } } ?: "Subtitles", "forced".takeIf { forced }, "SDH".takeIf { hearingImpaired }).joinToString(" · ")
 }
 
 /** A picture: its small block and its whole content. */

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +36,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -50,6 +53,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -489,26 +494,36 @@ fun SettingsScreen(letIn: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        val device = java.util.Locale.getDefault().language
-        // The languages the libraries' subtitle files are in, and some common ones.
-        val languages = (Media.items.values.flatMap { it.subtitles.mapNotNull { s -> s.language } } +
-            listOf(device, "et", "en", "ru", "fi", "lv", "lt", "de", "fr", "es", "sv", "uk"))
-            .map { Media.language(it) }.distinct()
-            .sortedBy { java.util.Locale(it).displayLanguage.lowercase() }
         item {
-            ChoiceRow("Off", subtitles == "") {
-                subtitles = ""
-                Media.subtitleLanguage = ""
+            val device = java.util.Locale.getDefault().language
+            // Every language there's a name for, those of the libraries' subtitle files first among equals.
+            val languages = remember {
+                (java.util.Locale.getISOLanguages().toList() + Media.items.values.flatMap { it.subtitles.mapNotNull { s -> s.language } })
+                    .map { Media.language(it) }.distinct()
+                    .map { it to java.util.Locale(it).getDisplayLanguage(java.util.Locale.ENGLISH).replaceFirstChar { c -> c.uppercase() } }
+                    .filter { (code, name) -> name.isNotEmpty() && !name.equals(code, ignoreCase = true) }
+                    .sortedBy { it.second.lowercase() }
             }
-            ChoiceRow("The device's language (${java.util.Locale(device).displayLanguage})", subtitles == null) {
-                subtitles = null
-                Media.subtitleLanguage = null
-            }
-        }
-        items(languages, key = { "sub-$it" }) { l ->
-            ChoiceRow(java.util.Locale(l).displayLanguage.replaceFirstChar { it.uppercase() }, subtitles == l) {
-                subtitles = l
-                Media.subtitleLanguage = l
+            val choices = listOf("" to "Off", null to "The device's language (${java.util.Locale(device).getDisplayLanguage(java.util.Locale.ENGLISH)})") + languages
+            var open by remember { mutableStateOf(false) }
+            Box(Modifier.padding(top = 8.dp)) {
+                OutlinedButton(onClick = { open = true }, modifier = Modifier.focusRing()) {
+                    Text(choices.firstOrNull { it.first == subtitles }?.second ?: subtitles.orEmpty())
+                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }, modifier = Modifier.heightIn(max = 420.dp)) {
+                    choices.forEach { (code, name) ->
+                        DropdownMenuItem(
+                            text = { Text(name) },
+                            onClick = {
+                                subtitles = code
+                                Media.subtitleLanguage = code
+                                open = false
+                            },
+                            trailingIcon = if (code == subtitles) ({ Icon(Icons.Default.Check, contentDescription = null) }) else null,
+                        )
+                    }
+                }
             }
         }
     }
