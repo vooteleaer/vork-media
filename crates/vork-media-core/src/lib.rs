@@ -299,6 +299,8 @@ pub fn catalog_json(c: &Catalog) -> Value {
                 "subtitles": it.subtitles.iter().map(|s| json!({ "ns": s.file.ns, "cap": s.file.cap, "format": s.file.container, "language": s.language, "forced": s.forced, "hi": s.hearing_impaired })).collect::<Vec<_>>(),
                 "image": image_json(&it.image),
                 "backdrop": image_json(&it.backdrop),
+                "overview": it.overview,
+                "match": it.matched,
             })
         })
         .collect();
@@ -331,4 +333,28 @@ pub(crate) fn attr_int(r: &RecordView, key: &str) -> Option<i64> {
 
 pub(crate) fn attr_bool(r: &RecordView, key: &str) -> bool {
     matches!(r.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v), Some(AttrValue::Bool(true)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libvork::{AttrValue, RecordView};
+
+    #[test]
+    fn the_app_gets_overviews_and_how_sure_matches_are() {
+        let r = RecordView {
+            id: format!("{:032x}", 1),
+            attrs: vec![
+                ("path".into(), AttrValue::Str("/Movies/Bean (1997)/Bean (1997).mkv".into())),
+                ("media.title".into(), AttrValue::Str("Bean".into())),
+                ("media.overview".into(), AttrValue::Str("A museum guard".into())),
+                ("media.match".into(), AttrValue::Float(0.61)),
+            ],
+            blocks: vec!["cap".into()],
+        };
+        let j = catalog_json(&Catalog::build(&[("t".into(), vec![r])]));
+        let film = j["items"].as_array().unwrap().iter().find(|i| i["kind"] == "movie").unwrap().clone();
+        assert_eq!(film["overview"], "A museum guard");
+        assert_eq!(film["match"], 0.61);
+    }
 }

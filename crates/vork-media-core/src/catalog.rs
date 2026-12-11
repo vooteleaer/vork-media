@@ -108,6 +108,10 @@ pub struct Item {
     pub image: Option<Image>,
     /// A wide picture behind it: `fanart.jpg`, `backdrop.jpg`, …
     pub backdrop: Option<Image>,
+    /// What a catalogue says about it (`media.overview`, vork-classify).
+    pub overview: Option<String>,
+    /// How sure its catalogue match is (`media.match`); None when unmatched.
+    pub matched: Option<f64>,
 }
 
 #[derive(Default)]
@@ -132,6 +136,34 @@ pub fn made_id(kind: &str, key: &str) -> Guid {
     let mut b = [0u8; 16];
     b.copy_from_slice(&h[..16]);
     Guid(b)
+}
+
+/// A record's named block (`block:poster` = 1 → its second block).
+fn block_of(r: &RecordView, key: &str) -> Option<String> {
+    match attr(r, key) {
+        Some(AttrValue::Int(i)) if *i > 0 => r.blocks.get(*i as usize).cloned(),
+        _ => None,
+    }
+}
+
+/// What vork-classify wrote about a film or an episode: its name, year,
+/// overview and how sure the match is. True when it named the item.
+fn catalogue(item: &mut Item, r: &RecordView) -> bool {
+    item.overview = attr_str(r, "media.overview");
+    item.matched = attr_num(r, "media.match");
+    if let Some(y) = attr_num(r, "media.year") {
+        item.year = Some(y as i32);
+    }
+    match attr_str(r, "media.title") {
+        Some(t) => {
+            if item.kind == Kind::Movie {
+                item.sort_name = sort_name(&t);
+            }
+            item.name = t;
+            true
+        }
+        None => false,
+    }
 }
 
 fn attr<'a>(r: &'a RecordView, key: &str) -> Option<&'a AttrValue> {
@@ -263,6 +295,10 @@ impl Catalog {
         // Pictures by folder (lowercased stem → picture), and the folder each
         // item made from a folder stands for.
         let mut images: HashMap<String, Vec<(String, Image)>> = HashMap::new();
+        // Pictures a catalogue gave (TMDB posters, a video's own frame):
+        // used when its folder has none of its own.
+        let mut catalogued: HashMap<Guid, Image> = HashMap::new();
+        let mut named: std::collections::HashSet<Guid> = std::collections::HashSet::new();
         let mut folder_of: HashMap<Guid, String> = HashMap::new();
         let mut movies_by_folder: HashMap<String, Vec<(Guid, String)>> = HashMap::new();
         for (ns, records) in libraries {
@@ -417,6 +453,20 @@ impl Catalog {
                         item.index = Some(episode_no);
                         item.parent_index = Some(season_no);
                         item.sort_name = format!("{season_no:04}-{episode_no:04}");
+                        if catalogue(&mut item, r) {
+                            named.insert(id);
+                        }
+                        // The catalogue's number (TVDB's and TMDB's differ in specials).
+                        if let Some(n) = attr_num(r, "media.episode").map(|n| n as i32) {
+                            item.index = Some(n);
+                            item.sort_name = format!("{season_no:04}-{n:04}");
+                        }
+                        if let Some(thumb) = block_of(r, "block:thumb") {
+                            catalogued.insert(id, Image { ns: ns.clone(), full: block_of(r, "block:preview").unwrap_or_else(|| thumb.clone()), thumb });
+                        }
+                        if let Some(p) = block_of(r, "block:poster") {
+                            catalogued.entry(series_id).or_insert(Image { ns: ns.clone(), thumb: p.clone(), full: p });
+                        }
                         item.series = Some((series_id, series_name));
                         item.season = Some((season_id, season_name));
                         c.insert_under(item, season_id);
@@ -429,6 +479,12 @@ impl Catalog {
                         let (title, year) = p.title_year(name_from);
                         let mut item = c.file_item(id, Kind::Movie, title, view, file, ticks);
                         item.year = year;
+                        if catalogue(&mut item, r) {
+                            named.insert(id);
+                        }
+                        if let Some(p) = block_of(r, "block:poster") {
+                            catalogued.insert(id, Image { ns: ns.clone(), thumb: p.clone(), full: p });
+                        }
                         // A film alone in its folder: the folder's pictures are its own
                         // (one of several isn't, below).
                         if dirs.len() >= 2 {
@@ -445,13 +501,16 @@ impl Catalog {
         // folder's pictures are none of theirs.
         for list in movies_by_folder.values().filter(|l| l.len() > 1) {
             for (id, stem) in list {
+                folder_of.remove(id);
+                if named.contains(id) {
+                    continue;
+                }
                 let (title, year) = p.title_year(stem);
                 if let Some(it) = c.items.get_mut(id) {
                     it.sort_name = sort_name(&title);
                     it.name = title;
                     it.year = year;
                 }
-                folder_of.remove(id);
             }
         }
         // Subtitles go with the video in their folder whose file name they start with.
@@ -483,6 +542,11 @@ impl Catalog {
                 let pick = |names: &[&str]| names.iter().find_map(|n| list.iter().find(|(s, _)| s == n)).map(|(_, i)| i.clone());
                 it.image = it.image.take().or_else(|| pick(POSTER));
                 it.backdrop = it.backdrop.take().or_else(|| pick(BACKDROP));
+            }
+        }
+        for (id, image) in catalogued {
+            if let Some(it) = c.items.get_mut(&id) {
+                it.image = it.image.take().or(Some(image));
             }
         }
         // A season without its own poster shows its series'; an episode, its season's.
@@ -593,6 +657,8 @@ fn blank(id: Guid, kind: Kind, name: String, parent: Option<Guid>, view: Guid) -
         children: Vec::new(),
         image: None,
         backdrop: None,
+        overview: None,
+        matched: None,
     }
 }
 
@@ -604,6 +670,39 @@ mod tests {
         let mut attrs = vec![("path".to_string(), AttrValue::Str(path.into()))];
         attrs.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
         RecordView { id: format!("{id:032x}"), attrs, blocks: vec![format!("cap{id}")] }
+    }
+
+    fn rec_with(id: u8, path: &str, extra: &[(&str, AttrValue)], blocks: &[&str]) -> RecordView {
+        let mut r = rec(id, path, extra);
+        r.blocks.extend(blocks.iter().map(|b| b.to_string()));
+        r
+    }
+
+    #[test]
+    fn catalogued_names_overviews_and_posters() {
+        let s = |v: &str| AttrValue::Str(v.into());
+        let records = vec![
+            rec_with(1, "/Movies/Society of the Snow (2023)/Society of the Snow (2023) WEBRip-1080p.mkv", &[("media.kind", s("movie")), ("media.title", s("Lumeühiskond")), ("media.year", AttrValue::Int(2023)), ("media.overview", s("On October 13")), ("media.match", AttrValue::Float(1.0)), ("block:poster", AttrValue::Int(1))], &["poster1"]),
+            rec_with(2, "/Movies/Heat (1995)/Heat (1995).mkv", &[("media.kind", s("movie")), ("media.title", s("Heat")), ("media.match", AttrValue::Float(0.3)), ("block:poster", AttrValue::Int(1))], &["poster2"]),
+            rec(3, "/Movies/Heat (1995)/poster.jpg", &[]),
+            rec_with(4, "/Series/Mr. Bean/Season 1/Mr. Bean - S01E03 - Curse WEBDL-1080p.mkv", &[("media.kind", s("episode")), ("media.title", s("The Curse of Mr. Bean")), ("media.overview", s("pool")), ("media.season", AttrValue::Int(1)), ("media.episode", AttrValue::Int(3)), ("media.match", AttrValue::Float(0.91)), ("block:poster", AttrValue::Int(1)), ("block:thumb", AttrValue::Int(2))], &["seriesposter", "frame4"]),
+            rec_with(5, "/Series/Mr. Bean/Specials/Mr. Bean - S00E15 - Happy Birthday Mr. Bean.mp4", &[("media.kind", s("episode")), ("media.title", s("Happy Birthday Mr Bean")), ("media.season", AttrValue::Int(0)), ("media.episode", AttrValue::Int(14)), ("block:poster", AttrValue::Int(1))], &["seriesposter"]),
+        ];
+        let c = Catalog::build(&[("t".into(), records)]);
+        let get = |n: u8| &c.items[&format!("{n:032x}").parse().unwrap()];
+        let snow = get(1);
+        assert_eq!((snow.name.as_str(), snow.year, snow.overview.as_deref(), snow.matched), ("Lumeühiskond", Some(2023), Some("On October 13"), Some(1.0)));
+        assert_eq!(snow.image.as_ref().map(|i| (i.thumb.as_str(), i.full.as_str())), Some(("poster1", "poster1")));
+        let heat = get(2);
+        assert_eq!(heat.image.as_ref().map(|i| i.full.as_str()), Some("cap3"), "the folder's own poster is kept");
+        assert_eq!(heat.matched, Some(0.3));
+        let ep = get(4);
+        assert_eq!((ep.name.as_str(), ep.overview.as_deref()), ("The Curse of Mr. Bean", Some("pool")));
+        assert_eq!(ep.image.as_ref().map(|i| i.thumb.as_str()), Some("frame4"), "an episode shows its own frame");
+        assert_eq!(c.items[&ep.series.as_ref().unwrap().0].image.as_ref().map(|i| i.full.as_str()), Some("seriesposter"));
+        let special = get(5);
+        assert_eq!((special.index, special.sort_name.as_str()), (Some(14), "0000-0014"));
+        assert_eq!(special.image.as_ref().map(|i| i.full.as_str()), Some("seriesposter"), "no frame: the series' poster");
     }
 
     #[test]
