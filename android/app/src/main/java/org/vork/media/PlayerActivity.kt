@@ -75,18 +75,20 @@ class PlayerActivity : ComponentActivity() {
             setPadding((12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt())
             setOnClickListener { finish() }
         }
-        val touch = packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
-        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v ->
-            back.visibility = if (touch) v else View.GONE
-        })
         setContentView(FrameLayout(this).apply {
             addView(view)
             addView(title, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
-            addView(back, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-                val m = (16 * dp).toInt()
-                setMargins(m, m, m, m)
-            })
         })
+        // Inside the controls' own layer, so it shows and hides with them.
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
+            view.findViewById<FrameLayout>(androidx.media3.ui.R.id.exo_controller)?.addView(
+                back,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+                    val m = (16 * dp).toInt()
+                    setMargins(m, m, m, m)
+                },
+            )
+        }
         val ids = intent.getStringArrayListExtra(IDS).orEmpty()
         val items = ids.mapNotNull { Media.item(it) }.filter { it.file != null }
         val start = intent.getLongExtra(POSITION, 0)
