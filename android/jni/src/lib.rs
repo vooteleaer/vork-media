@@ -21,9 +21,18 @@ use vork_media_core::{play, Catalog, Library, Play};
 static VM: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 
 thread_local! {
-    /// A core per thread (each with its own small runtime and kept connection).
-    static LIB: RefCell<Option<Library>> = const { RefCell::new(None) };
+    /// A core per thread (each with its own small runtime and kept connection),
+    /// and the [`GENERATION`] it was made in.
+    static LIB: RefCell<Option<(u64, Library)>> = const { RefCell::new(None) };
 }
+
+/// Raised when the app was let in to other libraries: every thread's core is
+/// made again, so its connections carry what the app may use now.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Each library's files as last read, with its change count then: one that
+/// hasn't changed since isn't read again.
+static FILES: std::sync::Mutex<Option<HashMap<String, (u64, Vec<vork_media_core::RecordView>)>>> = std::sync::Mutex::new(None);
 
 fn connect() -> Result<std::os::unix::net::UnixStream, String> {
     let (vm, class) = VM.get().ok_or("not set up")?;
@@ -38,9 +47,13 @@ fn connect() -> Result<std::os::unix::net::UnixStream, String> {
 }
 
 fn with<T>(f: impl FnOnce(&Library) -> T) -> T {
+    let now = GENERATION.load(std::sync::atomic::Ordering::SeqCst);
     LIB.with(|l| {
         let mut l = l.borrow_mut();
-        f(l.get_or_insert_with(|| Library::with_connector(Box::new(connect))))
+        if l.as_ref().is_none_or(|(g, _)| *g != now) {
+            *l = Some((now, Library::with_connector(Box::new(connect))));
+        }
+        f(&l.as_ref().unwrap().1)
     })
 }
 
@@ -57,6 +70,12 @@ fn bytes(env: &mut JNIEnv, data: Option<Vec<u8>>) -> jbyteArray {
         Some(d) => env.byte_array_from_slice(&d).map(JByteArray::into_raw).unwrap_or(std::ptr::null_mut()),
         None => std::ptr::null_mut(),
     }
+}
+
+/// The app was let in to other libraries: new connections from now on.
+#[no_mangle]
+pub extern "system" fn Java_org_vork_media_Core_reconnect<'l>(_: JNIEnv<'l>, _: JClass<'l>) {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Called once: the class whose static `connect()` gives connections.
@@ -88,9 +107,22 @@ pub extern "system" fn Java_org_vork_media_Core_catalog<'l>(mut env: JNIEnv<'l>,
     let r = with(|l| {
         let mut read = Vec::new();
         let mut errors = serde_json::Map::new();
+        // The counts first: a change while the files are read is read again next time.
+        let counts = l.change_counts(&names);
         for ns in names {
+            let count = counts.get(&ns).copied();
+            let kept = FILES.lock().unwrap().as_ref().and_then(|m| m.get(&ns)).filter(|(c, _)| Some(*c) == count).map(|(_, f)| f.clone());
+            if let Some(files) = kept {
+                read.push((ns, files));
+                continue;
+            }
             match l.files(&ns) {
-                Ok(files) => read.push((ns, files)),
+                Ok(files) => {
+                    if let Some(c) = count {
+                        FILES.lock().unwrap().get_or_insert_with(HashMap::new).insert(ns.clone(), (c, files.clone()));
+                    }
+                    read.push((ns, files))
+                }
                 Err(e) => {
                     errors.insert(ns, Value::String(e));
                 }

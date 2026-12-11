@@ -176,7 +176,7 @@ fun Home(go: (Screen) -> Unit) {
                 Text("vØrk Media", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 IconButton(onClick = { PlayerActivity.nowPlaying(context) }, Modifier.focusRing()) { Icon(Icons.Filled.Headphones, tr(R.string.now_playing)) }
                 IconButton(onClick = { go(Screen.Downloaded) }, Modifier.focusRing()) { Icon(Icons.Filled.Download, tr(R.string.downloads)) }
-                IconButton(onClick = { scope.launch { Media.load() } }, Modifier.focusRing()) { Icon(Icons.Filled.Refresh, tr(R.string.read_again)) }
+                IconButton(onClick = { Media.refresh() }, Modifier.focusRing()) { Icon(Icons.Filled.Refresh, tr(R.string.read_again)) }
                 IconButton(onClick = { go(Screen.Settings) }, Modifier.focusRing()) { Icon(Icons.Filled.Settings, tr(R.string.settings)) }
             }
             if (Media.error.isNotEmpty()) Text(Media.error, Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -483,7 +483,7 @@ fun SettingsScreen(letIn: () -> Unit) {
             ChoiceRow(l.name, state == l.name) {
                 state = l.name
                 Media.stateLibrary = l.name
-                scope.launch { Media.syncPlays() }
+                Media.scope.launch { Media.syncPlays() }
             }
         }
         item {

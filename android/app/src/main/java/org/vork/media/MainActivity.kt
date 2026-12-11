@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
 fun App() {
     val stack = remember { mutableStateListOf<Screen>(Screen.Home) }
     val scope = rememberCoroutineScope()
-    val letIn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { scope.launch { Media.load() } }
+    val letIn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { Media.reload() }
     val go: (Screen) -> Unit = { stack.add(it) }
     BackHandler(stack.size > 1) { stack.removeAt(stack.lastIndex) }
     LaunchedEffect(Unit) {

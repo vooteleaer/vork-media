@@ -237,9 +237,39 @@ object Media {
     }
 
     /** Reads the libraries, their catalog and their plays. */
+    /** Asked to read again while reading: done once that ends. */
+    private var again = false
+
+    /** After the app was let in to other libraries: read them, on new connections. */
+    fun reload() {
+        scope.launch {
+            core { Core.reconnect() }
+            load()
+        }
+    }
+
+    /** Reads the libraries again, in the app's own time (not a screen's: leaving it doesn't stop this). */
+    fun refresh() {
+        scope.launch { load() }
+    }
+
     suspend fun load() {
-        if (loading) return
+        if (loading) {
+            again = true
+            return
+        }
         loading = true
+        try {
+            do {
+                again = false
+                loadOnce()
+            } while (again)
+        } finally {
+            loading = false
+        }
+    }
+
+    private suspend fun loadOnce() {
         try {
             val answer = core { Core.libraries() }
             if (answer.trimStart().startsWith("{")) {
@@ -266,11 +296,11 @@ object Media {
             counts = JSONObject(core { Core.changeCounts(names) })
             syncPlays()
             loaded = true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             // An answer that couldn't be read: said, and read again at the next change.
             error = e.message ?: e.toString()
-        } finally {
-            loading = false
         }
     }
 

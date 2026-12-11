@@ -15,6 +15,9 @@ object Core {
     /** `vork`: the class whose static `connect()` gives connections. */
     external fun init(vork: Class<*>)
     /** The libraries this app may use: `[{name, writable}]`, or `{"error"}`. */
+    /** New connections from now on (after the app was let in to other libraries). */
+    external fun reconnect()
+
     external fun libraries(): String
     /** The catalog of the libraries named (a JSON array): `{items, views, errors}`. */
     external fun catalog(libraries: String): String

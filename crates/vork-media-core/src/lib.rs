@@ -14,12 +14,14 @@ pub mod play;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use libvork::{AttrValue, Client, RecordView, Request, Response};
+use libvork::{AttrValue, Client, Request, Response};
+pub use libvork::RecordView;
 use serde_json::{json, Value};
 use vork_jellyfin::Guid;
 
 pub use catalog::{Catalog, Image, Item, Kind, ViewKind};
 pub use play::Play;
+
 
 /// The user's own address book and the channels aren't media libraries.
 const NOT_MEDIA: &str = "me";
