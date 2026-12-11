@@ -390,6 +390,10 @@ impl Catalog {
                     let mut item = c.file_item(id, Kind::Audio, attr_str(r, "audio.title").unwrap_or(title), view, file, ticks);
                     item.index = attr_num(r, "audio.track").map(|n| n as i32).or(num);
                     item.parent_index = attr_num(r, "audio.disc").map(|n| n as i32);
+                    // The cover vork-classify fetched (one block shared by the album's tracks).
+                    if let Some(cv) = block_of(r, "block:cover") {
+                        catalogued.entry(album_id).or_insert(Image { ns: ns.clone(), thumb: cv.clone(), full: cv });
+                    }
                     item.album = Some((album_id, album_title));
                     item.artist = Some((artist_id, artist));
                     item.year = attr_num(r, "audio.year").map(|y| y as i32);
@@ -742,6 +746,22 @@ mod tests {
         assert!(c.items.values().all(|i| i.kind != Kind::Movie || i.name != "poster"), "pictures aren't films");
         assert_eq!(c.views.len(), 4);
         assert_eq!(c.items[&c.views[0]].name, "Movies");
+    }
+
+    #[test]
+    fn albums_take_the_fetched_cover_when_their_folder_has_none() {
+        let s = |v: &str| AttrValue::Str(v.into());
+        let music = vec![
+            rec_with(1, "/Aphex Twin/Drukqs/01 Jynweythek.flac", &[("audio.album", s("Drukqs")), ("audio.albumartist", s("Aphex Twin")), ("block:cover", AttrValue::Int(1))], &["fetched1"]),
+            rec_with(2, "/Aphex Twin/Drukqs/02 Vordhosbn.flac", &[("audio.album", s("Drukqs")), ("audio.albumartist", s("Aphex Twin")), ("block:cover", AttrValue::Int(1))], &["fetched1"]),
+            rec_with(3, "/Boards of Canada/Geogaddi/01 Ready.flac", &[("audio.album", s("Geogaddi")), ("audio.albumartist", s("Boards of Canada")), ("block:cover", AttrValue::Int(1))], &["fetched3"]),
+            rec(4, "/Boards of Canada/Geogaddi/cover.jpg", &[]),
+        ];
+        let c = Catalog::build(&[("music".into(), music)]);
+        let album = |n: &str| c.items.values().find(|i| i.kind == Kind::MusicAlbum && i.name == n).unwrap();
+        assert_eq!(album("Drukqs").image.as_ref().map(|i| i.thumb.as_str()), Some("fetched1"));
+        assert_ne!(album("Geogaddi").image.as_ref().map(|i| i.thumb.as_str()), Some("fetched3"), "the folder's own picture first");
+        assert!(album("Geogaddi").image.is_some());
     }
 
     #[test]
