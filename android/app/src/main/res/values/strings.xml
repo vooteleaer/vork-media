@@ -56,4 +56,7 @@
     <string name="downloading_dots">Downloading…</string>
     <string name="forced">forced</string>
     <string name="why">Media plays the films, series, music and audiobooks in your libraries. It writes only how far you watched or listened, so your other devices continue from there.</string>
+    <string name="pause">Pause</string>
+    <string name="play_short">Play</string>
+    <string name="stop">Stop</string>
 </resources>

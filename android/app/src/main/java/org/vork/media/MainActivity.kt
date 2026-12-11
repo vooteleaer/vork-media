@@ -111,6 +111,7 @@ fun App() {
                 Screen.Settings -> SettingsScreen { letIn.launch(Vork.letIn()) }
             }
         }
+        MiniPlayer()
     }
 }
 

@@ -55,4 +55,7 @@
     <string name="downloading_dots">Laadin alla…</string>
     <string name="forced">sunnitud</string>
     <string name="why">Media mängib sinu teekides olevaid filme, sarju, muusikat ja audioraamatuid. Ta kirjutab ainult, kui kaugele sa vaatasid või kuulasid, et su teised seadmed sealt jätkaksid.</string>
+    <string name="pause">Paus</string>
+    <string name="play_short">Mängi</string>
+    <string name="stop">Lõpeta</string>
 </resources>
