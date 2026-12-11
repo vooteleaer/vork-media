@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,12 +86,31 @@ fun App() {
         }
         return
     }
-    when (val s = stack.last()) {
-        Screen.Home -> Home(go)
-        is Screen.All -> AllOf(s, go)
-        is Screen.Details -> Details(s.id, go)
-        Screen.Downloaded -> DownloadsScreen(go)
-        Screen.Settings -> SettingsScreen { letIn.launch(Vork.letIn()) }
+    // Back, top left, on every screen but the first: a phone with only gestures
+    // has no button for it (a TV's remote has one, so none there).
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val touch = remember { context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN) }
+    Column(Modifier.fillMaxSize()) {
+        if (touch && stack.size > 1) {
+            androidx.compose.material3.IconButton(
+                onClick = { stack.removeAt(stack.lastIndex) },
+                modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+            ) {
+                androidx.compose.material3.Icon(
+                    androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                )
+            }
+        }
+        Box(Modifier.weight(1f)) {
+            when (val s = stack.last()) {
+                Screen.Home -> Home(go)
+                is Screen.All -> AllOf(s, go)
+                is Screen.Details -> Details(s.id, go)
+                Screen.Downloaded -> DownloadsScreen(go)
+                Screen.Settings -> SettingsScreen { letIn.launch(Vork.letIn()) }
+            }
+        }
     }
 }
 
