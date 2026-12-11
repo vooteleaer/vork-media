@@ -59,4 +59,5 @@
     <string name="play_short">Mängi</string>
     <string name="stop">Lõpeta</string>
     <string name="home_videos">Isiklikud videod</string>
+    <string name="possible_match">Võimalik vaste: kontrolli</string>
 </resources>

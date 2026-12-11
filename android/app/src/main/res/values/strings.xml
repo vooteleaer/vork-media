@@ -60,4 +60,5 @@
     <string name="play_short">Play</string>
     <string name="stop">Stop</string>
     <string name="home_videos">Home videos</string>
+    <string name="possible_match">Possible match: check it</string>
 </resources>

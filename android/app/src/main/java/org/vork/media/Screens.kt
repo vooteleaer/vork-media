@@ -255,21 +255,26 @@ private fun Header(item: Item, content: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val narrow = maxWidth < 600.dp
         val picture = @Composable { w: androidx.compose.ui.unit.Dp ->
-            Picture(item.image, item.kind, 600, Modifier.width(w).aspectRatio(if (item.kind.tall) 2f / 3f else 1f).clip(RoundedCornerShape(10.dp)))
+            Picture(item.image, item.kind, 600, Modifier.width(w).aspectRatio(if (item.kind.wide) 16f / 9f else if (item.kind.tall) 2f / 3f else 1f).clip(RoundedCornerShape(10.dp)))
         }
         val text = @Composable {
             Text(item.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             val sub = item.subtitle
             if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (item.possibleMatch) Text(tr(R.string.possible_match), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
             Spacer(Modifier.height(16.dp))
             content()
+            item.overview?.let {
+                Spacer(Modifier.height(16.dp))
+                Text(it, style = MaterialTheme.typography.bodyLarge)
+            }
         }
         if (narrow) Column(Modifier.fillMaxWidth().padding(20.dp)) {
-            picture(if (item.kind.tall) 160.dp else 200.dp)
+            picture(if (item.kind.wide) 320.dp else if (item.kind.tall) 160.dp else 200.dp)
             Spacer(Modifier.height(16.dp))
             text()
         } else Row(Modifier.fillMaxWidth().padding(24.dp)) {
-            picture(if (item.kind.tall) 200.dp else 240.dp)
+            picture(if (item.kind.wide) 360.dp else if (item.kind.tall) 200.dp else 240.dp)
             Column(Modifier.padding(start = 24.dp).weight(1f)) { text() }
         }
     }
@@ -395,6 +400,7 @@ private fun EpisodeRow(e: Item, onClick: () -> Unit) {
         Text("${e.index ?: ""}", Modifier.width(40.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.weight(1f)) {
             Text(e.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            e.overview?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             if (play != null && play.resumable) LinearProgressIndicator(progress = { play.progress }, Modifier.fillMaxWidth(0.5f).padding(top = 4.dp))
         }
         e.durationMs?.let { Text(duration(it / 1000), color = MaterialTheme.colorScheme.onSurfaceVariant) }

@@ -46,6 +46,8 @@ enum class Kind { MOVIES, SHOWS, MUSIC, BOOKS, VIDEOS, MOVIE, SERIES, SEASON, EP
     val video: Boolean get() = this == MOVIE || this == EPISODE || this == VIDEO
     /** Shown as a tall poster (else square, as a cover). */
     val tall: Boolean get() = this == MOVIE || this == SERIES || this == SEASON || this == EPISODE
+    /** Its own picture is a frame of it: wide. */
+    val wide: Boolean get() = this == EPISODE || this == VIDEO
 
     companion object {
         fun of(s: String): Kind = when (s) {
@@ -87,7 +89,14 @@ data class Item(
     val subtitles: List<Sub>,
     val image: Img?,
     val backdrop: Img?,
+    /** What a catalogue (TMDB) says about it. */
+    val overview: String? = null,
+    /** How sure its catalogue match is; null when unmatched. */
+    val match: Double? = null,
 ) {
+    /** A match a person may want to check (vork-classify's sure is 0.9). */
+    val possibleMatch: Boolean get() = match != null && match < 0.9
+
     /** A line under its name. */
     val subtitle: String
         get() = when (kind) {
@@ -127,6 +136,8 @@ data class Item(
                 },
                 image = j.img("image"),
                 backdrop = j.img("backdrop"),
+                overview = j.str("overview"),
+                match = if (j.isNull("match") || !j.has("match")) null else j.optDouble("match"),
             )
         }
     }
