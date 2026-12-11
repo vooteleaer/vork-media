@@ -213,8 +213,9 @@ fn personal(r: &RecordView, p: &Patterns, dirs: &[&str], stem: &str) -> bool {
         Some(_) => return false,
         None => {}
     }
-    attr(r, "taken").is_some()
-        || attr(r, "camera").is_some()
+    // A creation time alone says nothing: encoders write one into films too.
+    attr(r, "camera").is_some()
+        || attr(r, "geo").is_some()
         || attr(r, "immich.id").is_some()
         || p.camera_file.is_match(stem)
         || dirs.iter().any(|d| d.len() == 4 && (d.starts_with("19") || d.starts_with("20")) && d.chars().all(|c| c.is_ascii_digit()))
