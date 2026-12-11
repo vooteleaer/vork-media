@@ -450,6 +450,7 @@ fun DownloadsScreen(go: (Screen) -> Unit) {
 fun SettingsScreen(letIn: () -> Unit) {
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf(Media.stateLibrary) }
+    var subtitles by remember { mutableStateOf(Media.subtitleLanguage?.let { if (it.isEmpty()) it else Media.language(it) }) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp)) {
         item {
             Text("Settings", style = MaterialTheme.typography.headlineSmall)
@@ -478,6 +479,36 @@ fun SettingsScreen(letIn: () -> Unit) {
                 state = l.name
                 Media.stateLibrary = l.name
                 scope.launch { Media.syncPlays() }
+            }
+        }
+        item {
+            Spacer(Modifier.height(24.dp))
+            Text("Subtitles", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Which language's subtitles come on by themselves. Picking others while a video plays changes this too.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        val device = java.util.Locale.getDefault().language
+        // The languages the libraries' subtitle files are in, and some common ones.
+        val languages = (Media.items.values.flatMap { it.subtitles.mapNotNull { s -> s.language } } +
+            listOf(device, "et", "en", "ru", "fi", "lv", "lt", "de", "fr", "es", "sv", "uk"))
+            .map { Media.language(it) }.distinct()
+            .sortedBy { java.util.Locale(it).displayLanguage.lowercase() }
+        item {
+            ChoiceRow("Off", subtitles == "") {
+                subtitles = ""
+                Media.subtitleLanguage = ""
+            }
+            ChoiceRow("The device's language (${java.util.Locale(device).displayLanguage})", subtitles == null) {
+                subtitles = null
+                Media.subtitleLanguage = null
+            }
+        }
+        items(languages, key = { "sub-$it" }) { l ->
+            ChoiceRow(java.util.Locale(l).displayLanguage.replaceFirstChar { it.uppercase() }, subtitles == l) {
+                subtitles = l
+                Media.subtitleLanguage = l
             }
         }
     }

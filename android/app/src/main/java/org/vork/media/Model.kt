@@ -191,8 +191,18 @@ object Media {
     var subtitleLanguage: String?
         get() = prefs().getString("subtitleLanguage", null)
         set(v) {
-            prefs().edit().putString("subtitleLanguage", v).apply()
+            prefs().edit().putString("subtitleLanguage", v?.let { if (it.isEmpty()) it else language(it) }).apply()
         }
+
+    /** A language code as two letters where there are such (`est` → `et`), so one language is one choice. */
+    fun language(code: String): String {
+        val c = code.lowercase().substringBefore('-').substringBefore('_')
+        if (c.length != 3) return c
+        return twoLetter.getOrPut(c) {
+            java.util.Locale.getISOLanguages().firstOrNull { runCatching { java.util.Locale(it).isO3Language == c }.getOrDefault(false) } ?: c
+        }
+    }
+    private val twoLetter = HashMap<String, String>()
 
     var stateLibrary: String?
         get() = prefs().getString("stateLibrary", null)
