@@ -130,7 +130,7 @@ const BOOK_AUDIO: &[&str] = &["m4b"];
 const SUBTITLE: &[&str] = &["srt", "vtt", "ass", "ssa", "sub"];
 const IMAGE: &[&str] = &["jpg", "jpeg", "png", "webp"];
 /// A folder's poster, the first preferred.
-const POSTER: &[&str] = &["poster", "folder", "cover", "movie", "show", "front", "albumart", "default"];
+const POSTER: &[&str] = &["poster", "folder", "cover", "movie", "show", "front", "albumart", "artist", "default"];
 const BACKDROP: &[&str] = &["fanart", "backdrop", "background", "art"];
 
 /// A stable ID for a folder-like item: from its kind and name.
@@ -390,6 +390,10 @@ impl Catalog {
                     let artist_id = c.folder(Kind::MusicArtist, &artist, &artist, view, view);
                     let album_id = c.folder(Kind::MusicAlbum, &format!("{artist}/{album_title}"), &album_title, artist_id, view);
                     folder_of.entry(album_id).or_insert_with(|| folder.clone());
+                    // `Artist/Album/…`: the artist's picture is in the folder above.
+                    if dirs.len() >= 2 && dirs[dirs.len() - 2].eq_ignore_ascii_case(&artist) {
+                        folder_of.entry(artist_id).or_insert_with(|| folder_key(ns, &dirs[..dirs.len() - 1]));
+                    }
                     if let Some(a) = c.items.get_mut(&album_id) {
                         a.year = a.year.or(album_year).or_else(|| attr_num(r, "audio.year").map(|y| y as i32));
                         a.artist = Some((artist_id, artist.clone()));
@@ -595,6 +599,21 @@ impl Catalog {
                     it.backdrop = it.backdrop.take().or(backdrop);
                 }
             }
+        }
+        // An artist without a picture of their own shows their newest album's cover.
+        for id in &ids {
+            let it = &c.items[id];
+            if it.kind != Kind::MusicArtist || it.image.is_some() {
+                continue;
+            }
+            let cover = it
+                .children
+                .iter()
+                .filter_map(|a| c.items.get(a))
+                .filter(|a| a.image.is_some())
+                .max_by_key(|a| a.year.unwrap_or(0))
+                .and_then(|a| a.image.clone());
+            c.items.get_mut(id).unwrap().image = cover;
         }
         let order = [ViewKind::Movies, ViewKind::Shows, ViewKind::Music, ViewKind::Books];
         c.views.sort_by_key(|v| match c.items.get(v).map(|i| i.kind) {
@@ -813,6 +832,26 @@ mod tests {
         assert_eq!(songs[2].run_time_ticks, Some(1_800_000 * 10_000), "the last runs to the file's end");
         assert_eq!(songs[0].file.as_ref().unwrap().cap, "cap1");
         assert!(c.items.values().all(|i| !i.file.as_ref().is_some_and(|f| f.path.ends_with(".cue"))), "the sheet is no item");
+    }
+
+    #[test]
+    fn artists_take_their_folders_picture_else_their_newest_albums_cover() {
+        let s = |v: &str| AttrValue::Str(v.into());
+        let music = vec![
+            rec(1, "/Asia/Aqua/01 Aqua.mp3", &[("audio.album", s("Aqua")), ("audio.albumartist", s("Asia")), ("audio.year", AttrValue::Int(1992))]),
+            rec(2, "/Asia/Aqua/cover.jpg", &[]),
+            rec(3, "/Asia/folder.jpg", &[]),
+            rec(4, "/Finisterre/In limine/01 Asia.mp3", &[("audio.album", s("In limine")), ("audio.albumartist", s("Finisterre")), ("audio.year", AttrValue::Int(1996))]),
+            rec(5, "/Finisterre/In limine/cover.jpg", &[]),
+            rec(6, "/Finisterre/XXV/01 Aqua.mp3", &[("audio.album", s("XXV")), ("audio.albumartist", s("Finisterre")), ("audio.year", AttrValue::Int(2019))]),
+            rec(7, "/Finisterre/XXV/cover.jpg", &[]),
+            rec(8, "/Nobody/Nothing/01 x.mp3", &[("audio.album", s("Nothing")), ("audio.albumartist", s("Nobody"))]),
+        ];
+        let c = Catalog::build(&[("music".into(), music)]);
+        let artist = |n: &str| c.items.values().find(|i| i.kind == Kind::MusicArtist && i.name == n).unwrap();
+        assert_eq!(artist("Asia").image.as_ref().map(|i| i.full.as_str()), Some("cap3"), "the artist folder's own picture");
+        assert_eq!(artist("Finisterre").image.as_ref().map(|i| i.full.as_str()), Some("cap7"), "else the newest album's cover");
+        assert!(artist("Nobody").image.is_none());
     }
 
     #[test]
