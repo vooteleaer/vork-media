@@ -295,6 +295,7 @@ pub fn catalog_json(c: &Catalog) -> Value {
                 "album": pair(&it.album),
                 "artist": pair(&it.artist),
                 "durationMs": it.run_time_ticks.map(|t| t / 10_000),
+                "clip": it.clip.map(|(start, end)| json!({ "start": start, "end": end })),
                 "file": it.file.as_ref().map(|f| json!({ "ns": f.ns, "cap": f.cap, "size": cap_size(&f.cap).unwrap_or(f.size), "container": f.container, "mime": f.mime, "path": f.path })),
                 "subtitles": it.subtitles.iter().map(|s| json!({ "ns": s.file.ns, "cap": s.file.cap, "format": s.file.container, "language": s.language, "forced": s.forced, "hi": s.hearing_impaired })).collect::<Vec<_>>(),
                 "image": image_json(&it.image),

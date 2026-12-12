@@ -112,6 +112,9 @@ pub struct Item {
     pub overview: Option<String>,
     /// How sure its catalogue match is (`media.match`); None when unmatched.
     pub matched: Option<f64>,
+    /// A track in a whole-album file: its start and end there, in ms (from the
+    /// cue sheet beside it); the end None for the last track.
+    pub clip: Option<(i64, Option<i64>)>,
 }
 
 #[derive(Default)]
@@ -302,6 +305,11 @@ impl Catalog {
         let mut folder_of: HashMap<Guid, String> = HashMap::new();
         let mut movies_by_folder: HashMap<String, Vec<(Guid, String)>> = HashMap::new();
         for (ns, records) in libraries {
+            // Cue sheets: a whole album in one file is shown as its tracks.
+            let sheets: Vec<libvork::cue::Sheet> = records
+                .iter()
+                .filter_map(|r| libvork::cue::Sheet::new(&attr_str(r, "path")?, attr_str(r, "cue.title"), attr_str(r, "cue.performer"), attr_str(r, "cue.file"), &attr_str(r, "cue.tracks")?))
+                .collect();
             for r in records {
                 let Some(path) = attr_str(r, "path") else { continue };
                 let Some(cap) = r.blocks.first() else { continue };
@@ -370,11 +378,14 @@ impl Catalog {
                     c.insert_under(item, view);
                 } else if AUDIO.contains(&ext.as_str()) {
                     let view = c.view(ViewKind::Music);
-                    let artist = attr_str(r, "audio.albumartist")
+                    let sheet = libvork::cue::sheet_for(&path, attr_num(r, "duration"), &sheets);
+                    let artist = sheet
+                        .and_then(|sh| sh.performer.clone())
+                        .or_else(|| attr_str(r, "audio.albumartist"))
                         .or_else(|| attr_str(r, "audio.artist"))
                         .or_else(|| if dirs.len() >= 3 { Some(dirs[dirs.len() - 2].to_string()) } else { None })
                         .unwrap_or_else(|| "Unknown artist".into());
-                    let album_name = attr_str(r, "audio.album").or_else(|| dirs.last().map(|d| d.to_string())).unwrap_or_else(|| "Unknown album".into());
+                    let album_name = sheet.and_then(|sh| sh.title.clone()).or_else(|| attr_str(r, "audio.album")).or_else(|| dirs.last().map(|d| d.to_string())).unwrap_or_else(|| "Unknown album".into());
                     let (album_title, album_year) = p.title_year(&album_name);
                     let artist_id = c.folder(Kind::MusicArtist, &artist, &artist, view, view);
                     let album_id = c.folder(Kind::MusicAlbum, &format!("{artist}/{album_title}"), &album_title, artist_id, view);
@@ -383,6 +394,26 @@ impl Catalog {
                         a.year = a.year.or(album_year).or_else(|| attr_num(r, "audio.year").map(|y| y as i32));
                         a.artist = Some((artist_id, artist.clone()));
                     }
+                    // The cover vork-classify fetched (one block shared by the album's tracks).
+                    if let Some(cv) = block_of(r, "block:cover") {
+                        catalogued.entry(album_id).or_insert(Image { ns: ns.clone(), thumb: cv.clone(), full: cv.clone() });
+                    }
+                    if let Some(sh) = sheet {
+                        let whole_ms = ticks.map(|t| t / 10_000);
+                        for part in &sh.parts {
+                            let pid = made_id("cue-track", &format!("{}/{}", r.id, part.n));
+                            let name = part.title.clone().unwrap_or_else(|| format!("Track {}", part.n));
+                            let len = part.end_ms.or(whole_ms).map(|e| (e - part.start_ms) * 10_000);
+                            let mut item = c.file_item(pid, Kind::Audio, name, view, file.clone(), len);
+                            item.index = Some(part.n as i32);
+                            item.clip = Some((part.start_ms, part.end_ms));
+                            item.album = Some((album_id, album_title.clone()));
+                            item.artist = Some((artist_id, part.performer.clone().unwrap_or_else(|| artist.clone())));
+                            item.year = c.items.get(&album_id).and_then(|a| a.year);
+                            c.insert_under(item, album_id);
+                        }
+                        continue;
+                    }
                     let (num, title) = match p.track.captures(&stem) {
                         Some(cap) => (cap[2].parse().ok(), cap[3].to_string()),
                         None => (None, stem.clone()),
@@ -390,10 +421,6 @@ impl Catalog {
                     let mut item = c.file_item(id, Kind::Audio, attr_str(r, "audio.title").unwrap_or(title), view, file, ticks);
                     item.index = attr_num(r, "audio.track").map(|n| n as i32).or(num);
                     item.parent_index = attr_num(r, "audio.disc").map(|n| n as i32);
-                    // The cover vork-classify fetched (one block shared by the album's tracks).
-                    if let Some(cv) = block_of(r, "block:cover") {
-                        catalogued.entry(album_id).or_insert(Image { ns: ns.clone(), thumb: cv.clone(), full: cv });
-                    }
                     item.album = Some((album_id, album_title));
                     item.artist = Some((artist_id, artist));
                     item.year = attr_num(r, "audio.year").map(|y| y as i32);
@@ -663,6 +690,7 @@ fn blank(id: Guid, kind: Kind, name: String, parent: Option<Guid>, view: Guid) -
         backdrop: None,
         overview: None,
         matched: None,
+        clip: None,
     }
 }
 
@@ -762,6 +790,29 @@ mod tests {
         assert_eq!(album("Drukqs").image.as_ref().map(|i| i.thumb.as_str()), Some("fetched1"));
         assert_ne!(album("Geogaddi").image.as_ref().map(|i| i.thumb.as_str()), Some("fetched3"), "the folder's own picture first");
         assert!(album("Geogaddi").image.is_some());
+    }
+
+    #[test]
+    fn a_whole_album_file_is_cut_into_its_cue_tracks() {
+        let s = |v: &str| AttrValue::Str(v.into());
+        let tracks = r#"[{"n":1,"title":"Tempi moderni","performer":"Finisterre","start":0},{"n":2,"title":"Wittgenstein mon amour","performer":"","start":312493},{"n":3,"title":"Phaedra","performer":"","start":600000}]"#;
+        let music = vec![
+            rec(1, "/Finisterre/In ogni luogo (1995)/Finisterre - In Ogni Luogo - 01 - Tempi moderni.flac", &[("audio.album", s("Sony Mini LP 2011)")), ("duration", AttrValue::Float(2400.0))]),
+            rec(2, "/Finisterre/In ogni luogo (1995)/Finisterre - In ogni luogo.cue", &[("cue.title", s("In ogni luogo")), ("cue.performer", s("Finisterre")), ("cue.file", s("Finisterre - In ogni luogo.flac")), ("cue.tracks", s(tracks))]),
+        ];
+        let c = Catalog::build(&[("music".into(), music)]);
+        let album = c.items.values().find(|i| i.kind == Kind::MusicAlbum).unwrap();
+        assert_eq!(album.name, "In ogni luogo", "the sheet's title over a wrong tag");
+        let mut songs: Vec<&Item> = album.children.iter().map(|id| &c.items[id]).collect();
+        songs.sort_by_key(|i| i.index);
+        let names: Vec<&str> = songs.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Tempi moderni", "Wittgenstein mon amour", "Phaedra"]);
+        assert_eq!(songs[1].clip, Some((312_493, Some(600_000))));
+        assert_eq!(songs[2].clip, Some((600_000, None)));
+        assert_eq!(songs[1].run_time_ticks, Some(287_507 * 10_000));
+        assert_eq!(songs[2].run_time_ticks, Some(1_800_000 * 10_000), "the last runs to the file's end");
+        assert_eq!(songs[0].file.as_ref().unwrap().cap, "cap1");
+        assert!(c.items.values().all(|i| !i.file.as_ref().is_some_and(|f| f.path.ends_with(".cue"))), "the sheet is no item");
     }
 
     #[test]

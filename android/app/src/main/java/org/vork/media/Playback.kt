@@ -74,11 +74,18 @@ object Playlist {
                 },
             )
             .build()
+        val clip = item.clipStartMs?.let { start ->
+            MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(start)
+                .setEndPositionMs(item.clipEndMs ?: C.TIME_END_OF_SOURCE)
+                .build()
+        }
         return MediaItem.Builder()
             .setMediaId(item.id)
             .setUri(uri)
             .setMimeType(item.file?.mime)
             .setSubtitleConfigurations(subs)
+            .apply { if (clip != null) setClippingConfiguration(clip) }
             .setMediaMetadata(meta)
             .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
             .build()

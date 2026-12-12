@@ -93,6 +93,9 @@ data class Item(
     val overview: String? = null,
     /** How sure its catalogue match is; null when unmatched. */
     val match: Double? = null,
+    /** A track in a whole-album file: its start and end there in ms (end null: to the file's end). */
+    val clipStartMs: Long? = null,
+    val clipEndMs: Long? = null,
 ) {
     /** A match a person may want to check (vork-classify's sure is 0.9). */
     val possibleMatch: Boolean get() = match != null && match < 0.9
@@ -138,6 +141,8 @@ data class Item(
                 backdrop = j.img("backdrop"),
                 overview = j.str("overview"),
                 match = if (j.isNull("match") || !j.has("match")) null else j.optDouble("match"),
+                clipStartMs = j.optJSONObject("clip")?.long("start"),
+                clipEndMs = j.optJSONObject("clip")?.long("end"),
             )
         }
     }
