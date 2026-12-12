@@ -70,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -176,6 +177,7 @@ fun Home(go: (Screen) -> Unit) {
         item {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, top = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("vØrk Media", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = { go(Screen.Search) }, Modifier.focusRing()) { Icon(Icons.Filled.Search, tr(R.string.search)) }
                 IconButton(onClick = { PlayerActivity.nowPlaying(context) }, Modifier.focusRing()) { Icon(Icons.Filled.Headphones, tr(R.string.now_playing)) }
                 IconButton(onClick = { go(Screen.Downloaded) }, Modifier.focusRing()) { Icon(Icons.Filled.Download, tr(R.string.downloads)) }
                 IconButton(onClick = { Media.refresh() }, Modifier.focusRing()) { Icon(Icons.Filled.Refresh, tr(R.string.read_again)) }
@@ -218,13 +220,67 @@ fun Home(go: (Screen) -> Unit) {
 
 @Composable
 fun AllOf(s: Screen.All, go: (Screen) -> Unit) {
-    val list = Media.all(s.view, s.kind)
+    // Music by album or by artist.
+    var kind by remember(s) { mutableStateOf(s.kind) }
+    var filter by remember(s) { mutableStateOf("") }
+    val q = filter.trim()
+    val list = Media.all(s.view, kind).filter { q.isEmpty() || matches(it, q) }
     Column(Modifier.fillMaxSize()) {
-        Text(s.title, Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
+        Row(Modifier.fillMaxWidth().padding(start = 24.dp, top = 20.dp, end = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (kind == Kind.ARTIST) tr(R.string.artists) else s.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            if (s.view == Kind.MUSIC) {
+                FilterChip(selected = kind == Kind.ALBUM, onClick = { kind = Kind.ALBUM }, label = { Text(tr(R.string.albums)) }, modifier = Modifier.focusRing().padding(end = 8.dp))
+                FilterChip(selected = kind == Kind.ARTIST, onClick = { kind = Kind.ARTIST }, label = { Text(tr(R.string.artists)) }, modifier = Modifier.focusRing())
+            }
+        }
+        androidx.compose.material3.OutlinedTextField(
+            value = filter,
+            onValueChange = { filter = it },
+            placeholder = { Text(tr(R.string.filter)) },
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+        )
         LazyVerticalGrid(GridCells.Adaptive(CARD), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
             items(list, key = { it.id }) { Card(it, width = CARD) { open(it, go) } }
         }
     }
+}
+
+/** Its name, or its artist's, album's or series' name, holds `q` (any case). */
+private fun matches(it: Item, q: String): Boolean =
+    listOfNotNull(it.name, it.artistName, it.albumName, it.seriesName).any { n -> n.contains(q, ignoreCase = true) }
+
+/** What the search finds first: films and series, then music, books and one's own videos. */
+private val SEARCHED = listOf(Kind.MOVIE, Kind.SERIES, Kind.ARTIST, Kind.ALBUM, Kind.TRACK, Kind.BOOK, Kind.EPISODE, Kind.VIDEO)
+
+@Composable
+fun SearchScreen(go: (Screen) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val field = remember { FocusRequester() }
+    val q = query.trim()
+    val found = if (q.length < 2) emptyList() else Media.items.values
+        .filter { it.kind in SEARCHED && matches(it, q) }
+        .sortedWith(compareBy<Item>({ SEARCHED.indexOf(it.kind) }, { !it.name.startsWith(q, ignoreCase = true) }, { it.sort }))
+        .take(300)
+    Column(Modifier.fillMaxSize()) {
+        androidx.compose.material3.OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text(tr(R.string.search_hint)) },
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp).focusRequester(field),
+        )
+        if (q.length >= 2 && found.isEmpty()) Text(tr(R.string.nothing_found), Modifier.padding(24.dp))
+        LazyVerticalGrid(GridCells.Adaptive(CARD), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
+            items(found, key = { it.id }) { item ->
+                // A song opens its album.
+                Card(item, width = CARD) { if (item.kind == Kind.TRACK && item.parent != null) go(Screen.Details(item.parent)) else open(item, go) }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
 }
 
 @Composable

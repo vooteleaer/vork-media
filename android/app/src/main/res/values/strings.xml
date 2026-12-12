@@ -61,4 +61,9 @@
     <string name="stop">Stop</string>
     <string name="home_videos">Home videos</string>
     <string name="possible_match">Possible match: check it</string>
+    <string name="search">Search</string>
+    <string name="search_hint">Films, series, artists, albums, songs…</string>
+    <string name="artists">Artists</string>
+    <string name="filter">Filter</string>
+    <string name="nothing_found">Nothing found</string>
 </resources>

@@ -60,4 +60,9 @@
     <string name="stop">Lõpeta</string>
     <string name="home_videos">Isiklikud videod</string>
     <string name="possible_match">Võimalik vaste: kontrolli</string>
+    <string name="search">Otsi</string>
+    <string name="search_hint">Filmid, sarjad, esitajad, albumid, lood…</string>
+    <string name="artists">Esitajad</string>
+    <string name="filter">Filtreeri</string>
+    <string name="nothing_found">Midagi ei leitud</string>
 </resources>

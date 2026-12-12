@@ -40,6 +40,7 @@ sealed class Screen {
     data class Details(val id: String) : Screen()
     data object Downloaded : Screen()
     data object Settings : Screen()
+    data object Search : Screen()
 }
 
 class MainActivity : ComponentActivity() {
@@ -109,6 +110,7 @@ fun App() {
                 is Screen.Details -> Details(s.id, go)
                 Screen.Downloaded -> DownloadsScreen(go)
                 Screen.Settings -> SettingsScreen { letIn.launch(Vork.letIn()) }
+                Screen.Search -> SearchScreen(go)
             }
         }
         MiniPlayer()
