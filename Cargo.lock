@@ -908,6 +908,7 @@ name = "vork-media-jni"
 version = "0.1.0"
 dependencies = [
  "jni",
+ "libvork",
  "serde_json",
  "vork-media-core",
 ]

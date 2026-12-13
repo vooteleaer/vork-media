@@ -215,3 +215,12 @@ pub extern "system" fn Java_org_vork_media_Core_crashReport<'l>(mut env: JNIEnv<
     let (kind, source, text) = (arg(&mut env, &kind), arg(&mut env, &source), arg(&mut env, &text));
     with(|l| l.crash_report(&kind, &source, &text).is_ok()) as jni::sys::jboolean
 }
+
+/// Keeps libvork's query cache in `path` (the app's cache folder), so the
+/// next start asks vorkd only what changed since (ADR-0040).
+#[no_mangle]
+pub extern "system" fn Java_org_vork_media_Core_keepQueryCache<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, path: JString<'l>) {
+    if let Ok(path) = env.get_string(&path) {
+        libvork::keep_query_cache(std::path::PathBuf::from(String::from(path)));
+    }
+}
