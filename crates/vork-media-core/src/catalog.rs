@@ -402,6 +402,10 @@ impl Catalog {
                     if let Some(cv) = block_of(r, "block:cover") {
                         catalogued.entry(album_id).or_insert(Image { ns: ns.clone(), thumb: cv.clone(), full: cv.clone() });
                     }
+                    // The artist's photo vork-classify fetched.
+                    if let Some(ph) = block_of(r, "block:artist") {
+                        catalogued.entry(artist_id).or_insert(Image { ns: ns.clone(), thumb: ph.clone(), full: ph });
+                    }
                     if let Some(sh) = sheet {
                         let whole_ms = ticks.map(|t| t / 10_000);
                         for part in &sh.parts {
@@ -853,6 +857,18 @@ mod tests {
         assert_eq!(artist("Asia").image.as_ref().map(|i| i.full.as_str()), Some("cap3"), "the artist folder's own picture");
         assert_eq!(artist("Finisterre").image.as_ref().map(|i| i.full.as_str()), Some("cap7"), "else the newest album's cover");
         assert!(artist("Nobody").image.is_none());
+    }
+
+    #[test]
+    fn an_artists_fetched_photo_comes_before_an_album_cover() {
+        let s = |v: &str| AttrValue::Str(v.into());
+        let music = vec![
+            rec_with(1, "/Finisterre/XXV/01 Aqua.mp3", &[("audio.album", s("XXV")), ("audio.albumartist", s("Finisterre")), ("block:artist", AttrValue::Int(1))], &["photo"]),
+            rec(2, "/Finisterre/XXV/cover.jpg", &[]),
+        ];
+        let c = Catalog::build(&[("music".into(), music)]);
+        let artist = c.items.values().find(|i| i.kind == Kind::MusicArtist).unwrap();
+        assert_eq!(artist.image.as_ref().map(|i| i.full.as_str()), Some("photo"));
     }
 
     #[test]
