@@ -569,8 +569,9 @@ impl Catalog {
                 let stem = stem.to_lowercase();
                 if let Some(list) = images.get(&folder_key(&f.ns, &dirs).to_lowercase()) {
                     let own = [format!("{stem}-poster"), format!("{stem}-thumb"), stem.clone()];
-                    it.image = own.iter().find_map(|n| list.iter().find(|(s, _)| s == n)).map(|(_, i)| i.clone());
-                    it.backdrop = list.iter().find(|(s, _)| *s == format!("{stem}-fanart")).map(|(_, i)| i.clone());
+                    // A picture beside it wins; else the one it came with (a home video's thumbnail).
+                    it.image = own.iter().find_map(|n| list.iter().find(|(s, _)| s == n)).map(|(_, i)| i.clone()).or(it.image.take());
+                    it.backdrop = list.iter().find(|(s, _)| *s == format!("{stem}-fanart")).map(|(_, i)| i.clone()).or(it.backdrop.take());
                 }
             }
             if let Some(list) = folder_of.get(&it.id).and_then(|f| images.get(&f.to_lowercase())) {
@@ -852,6 +853,17 @@ mod tests {
         assert_eq!(artist("Asia").image.as_ref().map(|i| i.full.as_str()), Some("cap3"), "the artist folder's own picture");
         assert_eq!(artist("Finisterre").image.as_ref().map(|i| i.full.as_str()), Some("cap7"), "else the newest album's cover");
         assert!(artist("Nobody").image.is_none());
+    }
+
+    #[test]
+    fn a_home_video_keeps_its_thumbnail_among_photos() {
+        let photos = vec![
+            rec_with(1, "/2025/12/VID_20251227_170546.mp4", &[("media.kind", AttrValue::Str("personal".into())), ("block:thumb", AttrValue::Int(1)), ("block:preview", AttrValue::Int(2))], &["thumb1", "preview1"]),
+            rec(2, "/2025/12/IMG_20251227_170000.jpg", &[]),
+        ];
+        let c = Catalog::build(&[("photos".into(), photos)]);
+        let v = c.items.values().find(|i| i.kind == Kind::Video).unwrap();
+        assert_eq!(v.image.as_ref().map(|i| (i.thumb.as_str(), i.full.as_str())), Some(("thumb1", "preview1")));
     }
 
     #[test]
