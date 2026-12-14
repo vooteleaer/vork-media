@@ -127,6 +127,34 @@ object Playlist {
     }
 }
 
+/** A player's list as [fillQueue] sees it: the IDs in it, and items put at its end. */
+interface QueueTarget {
+    fun ids(): List<String>
+    fun append(items: List<Item>)
+}
+
+/** [this] player as a [QueueTarget]. */
+fun Player.asQueueTarget(): QueueTarget = object : QueueTarget {
+    override fun ids() = (0 until mediaItemCount).map { getMediaItemAt(it).mediaId }
+    override fun append(items: List<Item>) = addMediaItems(items.map { Playlist.mediaItem(it) })
+}
+
+/**
+ * The rest of a queue, read once playing started ([rest]), each item with
+ * a file [resolve]d (noted; a finished download as kept), put at the end of
+ * the list of the player [target] gives then (the session's player for
+ * sound: the screen that started it may be gone), unless that player no
+ * longer has [head] (something else was started meanwhile). How many went.
+ */
+suspend fun fillQueue(head: String, rest: suspend () -> List<Item>, resolve: (Item) -> Item, target: () -> QueueTarget?): Int {
+    val more = rest().filter { it.file != null }.map(resolve)
+    if (more.isEmpty()) return 0
+    val t = target() ?: return 0
+    if (head !in t.ids()) return 0
+    t.append(more)
+    return more.size
+}
+
 /**
  * Notes how far each item plays: on this device every few seconds, to vØrk
  * storage when playing pauses, stops or ends, and every five minutes.
@@ -189,10 +217,17 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var tracker: PlayTracker? = null
 
+    companion object {
+        /** The session's player while the service runs (Main only): a queue's rest is added to it. */
+        var player: Player? = null
+            private set
+    }
+
     override fun onCreate() {
         super.onCreate()
         val player = Playlist.player(this, speech = false)
         tracker = PlayTracker(player)
+        Companion.player = player
         val open = PendingIntent.getActivity(this, 0, Intent(this, PlayerActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player)
             .setSessionActivity(open)
@@ -210,6 +245,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        Companion.player = null
         tracker?.release()
         session?.run {
             player.release()

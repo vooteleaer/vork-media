@@ -101,14 +101,17 @@ class PlayerActivity : ComponentActivity() {
     /** What plays after the first items, read once playing has started ([play]'s `rest`). */
     private var rest: (suspend () -> List<Item>)? = null
 
-    /** Reads [rest] and puts it at the end of [player]'s list. */
-    private fun fillQueue(player: Player) {
+    /**
+     * Reads [rest] and puts it at the end of the list that plays [head]: a
+     * video's here (it ends with this screen); sound's in [PlaybackService],
+     * read in the app's scope, so it arrives after this screen is left.
+     */
+    private fun fillQueue(head: String, audio: Boolean) {
         val r = rest ?: return
         rest = null
-        lifecycleScope.launch {
-            val more = r().filter { it.file != null }.map { Media.note(it) }
-            if (more.isNotEmpty()) player.addMediaItems(more.map { Playlist.mediaItem(it) })
-        }
+        val resolve = { it: Item -> Media.note(it).let { n -> Media.item(n.id) ?: n } }
+        if (audio) Media.scope.launch { fillQueue(head, r, resolve) { PlaybackService.player?.asQueueTarget() } }
+        else lifecycleScope.launch { fillQueue(head, r, resolve) { video?.asQueueTarget() } }
     }
 
     private fun playVideo(items: List<Item>, start: Long) {
@@ -149,7 +152,7 @@ class PlayerActivity : ComponentActivity() {
         video = p
         tracker = PlayTracker(p)
         view.player = p
-        fillQueue(p)
+        items.firstOrNull()?.let { fillQueue(it.id, audio = false) }
     }
 
     private fun playAudio(items: List<Item>, start: Long) {
@@ -169,7 +172,7 @@ class PlayerActivity : ComponentActivity() {
                 c.setMediaItems(items.map { Playlist.mediaItem(it) }, 0, start)
                 c.prepare()
                 c.play()
-                fillQueue(c)
+                fillQueue(items[0].id, audio = true)
             }
             view.player = c
             view.showController()

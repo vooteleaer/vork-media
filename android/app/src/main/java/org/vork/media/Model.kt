@@ -652,7 +652,6 @@ object Media {
         return know(Item.of(j)).also { readWhole.add(it.id) }
     }
 
-    /** The item a play is of: in the play's library first, else in another shown. */
     /** Item [id] read whole from whichever library shown has it (a download kept without its item); null if none answers. */
     suspend fun find(id: String): Item? {
         for (ns in shown) {
@@ -665,6 +664,7 @@ object Media {
         return null
     }
 
+    /** The item a play is of: in the play's library first, else in another shown. */
     private suspend fun itemOfPlay(p: Play): Item? {
         known[p.item]?.let { return it }
         if (p.item in missing) return null
@@ -747,6 +747,8 @@ object Media {
      * Playing starts with this alone; [queueRest] follows.
      */
     suspend fun queueHead(item: Item): Item {
+        // A finished download plays as kept, without a read (offline, it would fail slowly).
+        if (Downloads.progress[item.id] == 1f) Downloads.kept(item.id)?.let { return it }
         val w = try {
             whole(listOf(item)).first()
         } catch (e: CancellationException) {
