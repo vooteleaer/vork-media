@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -382,6 +383,27 @@ fun queueAfter(item: Item, list: List<Item>): List<Item> {
     return if (i < 0) listOf(item) else listOf(item) + list.drop(i + 1)
 }
 
+/** What plays after [item] once it has started: the rest of its [season], then [next] (the next season's), [cap] in all with it. */
+fun restAfter(item: Item, season: List<Item>, next: List<Item>, cap: Int): List<Item> {
+    val i = season.indexOfFirst { it.id == item.id }
+    if (i < 0) return emptyList()
+    return (season.drop(i + 1) + next).take((cap - 1).coerceAtLeast(0))
+}
+
+/** The item an ID plays as: a finished download as kept with it (its subtitles were downloaded by that list), else the one seen. */
+fun preferredItem(known: Item?, kept: Item?, done: Boolean): Item? = if (done && kept != null) kept else known ?: kept
+
+/** Whether [item], seen, is to be kept beside its finished download: none kept yet, or the kept one has no subtitles and this has. */
+fun shouldKeep(kept: Item?, item: Item, done: Boolean): Boolean =
+    done && (kept == null || (kept.subtitles.isEmpty() && item.subtitles.isNotEmpty()))
+
+/** A finished download kept without its item (made before items were kept): listed by its file name, removable, playable from the file. */
+fun placeholderItem(fileName: String, size: Long): Item = Item(
+    id = fileName.substringBefore('.'), kind = Kind.VIDEO, name = fileName, sort = fileName.lowercase(), parent = null, year = null, index = null,
+    parentIndex = null, seriesId = null, seriesName = null, seasonName = null, albumName = null, artistName = null, durationMs = null,
+    file = MediaFile("", "", size, fileName.substringAfterLast('.', "").lowercase(), null, ""), subtitles = emptyList(), image = null, backdrop = null,
+)
+
 /** The season played after [current] ([seasons] as [seasonNumbers] orders them); specials follow none. */
 fun nextSeason(seasons: List<Long>, current: Long): Long? {
     val i = seasons.indexOf(current)
@@ -602,13 +624,18 @@ object Media {
     private val shownJson: String get() = JSONArray(shown).toString()
 
     /** An item a screen showed. */
-    fun item(id: String?): Item? = id?.let { known[it] ?: Downloads.kept(it) }
+    fun item(id: String?): Item? = id?.let { preferredItem(known[it], Downloads.kept(it), Downloads.progress[it] == 1f) ?: Downloads.placeholder(it) }
 
     /** Notes an item shown, for the screens that open it. */
     fun know(item: Item): Item {
         known[item.id] = item
+        // A download made before items were kept with it gets its item now.
+        Downloads.noted(item)
         return item
     }
+
+    /** Notes [item] unless one of its ID is noted already (perhaps read whole: that one stays). */
+    fun note(item: Item): Item = known[item.id] ?: know(item)
 
     /** The items seen so far (their subtitle languages, for Settings). */
     fun knownItems(): Collection<Item> = known.values
@@ -626,6 +653,18 @@ object Media {
     }
 
     /** The item a play is of: in the play's library first, else in another shown. */
+    /** Item [id] read whole from whichever library shown has it (a download kept without its item); null if none answers. */
+    suspend fun find(id: String): Item? {
+        for (ns in shown) {
+            val answer = runCatching { core { Core.item(ns, id) }.trim() }.getOrNull() ?: continue
+            if (!answer.startsWith("{")) continue
+            val j = JSONObject(answer)
+            if (j.has("error")) continue
+            return know(Item.of(j)).also { readWhole.add(it.id) }
+        }
+        return null
+    }
+
     private suspend fun itemOfPlay(p: Play): Item? {
         known[p.item]?.let { return it }
         if (p.item in missing) return null
@@ -647,8 +686,11 @@ object Media {
         val libs = shownJson
         val page = JSONObject(core { Core.viewOpen(libs, spec.toString(), 0, max) })
         if (page.has("error")) throw ViewException(page.optString("error"))
-        core { Core.viewClose(page.getLong("view")) }
-        val rows = page.getJSONArray("rows")
+        val rows = try {
+            page.getJSONArray("rows")
+        } finally {
+            withContext(NonCancellable) { core { Core.viewClose(page.getLong("view")) } }
+        }
         // One read whole already (a screen's, with its subtitles) is kept.
         return (0 until rows.length()).mapNotNull { itemOf(Row.of(rows.getJSONObject(it))) }.map { known[it.id] ?: know(it) }
     }
@@ -678,8 +720,11 @@ object Media {
         val libs = shownJson
         val g = JSONObject(core { Core.groupOpen(libs, GroupSpec.seasons(series).toString(), 0, 2000) })
         if (g.has("error")) throw ViewException(g.optString("error"))
-        core { Core.groupClose(g.getLong("view")) }
-        val a = g.getJSONArray("groups")
+        val a = try {
+            g.getJSONArray("groups")
+        } finally {
+            withContext(NonCancellable) { core { Core.groupClose(g.getLong("view")) } }
+        }
         return seasonNumbers((0 until a.length()).map { a.getJSONObject(it).getString("value") })
     }
 
@@ -693,34 +738,50 @@ object Media {
         return albumRead(j).also { a -> a.tracks.forEach { know(it) } }
     }
 
-    /**
-     * What plays from [item] on (the player goes on by itself): an episode's
-     * season from it, then the next season's episodes (not specials after
-     * the last); a book's part, then its next parts; else itself. Read from
-     * the views when asked; itself alone if they can't be read.
-     */
+    /** How many items a queue holds at most, the one started with included. */
     private const val QUEUE = 30
 
-    suspend fun queueFor(item: Item): List<Item> = try {
+    /**
+     * The item to start playing [item] as: read whole (its folder's
+     * subtitles; one read, none when it was), a finished download as kept.
+     * Playing starts with this alone; [queueRest] follows.
+     */
+    suspend fun queueHead(item: Item): Item {
+        val w = try {
+            whole(listOf(item)).first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            item
+        }
+        return item(w.id) ?: w
+    }
+
+    /**
+     * What plays after [item] once it has started (the player goes on by
+     * itself): an episode's season after it, then the next season's episodes
+     * (not specials after the last), read whole for their subtitles; a book's
+     * next parts; nothing for anything else, or when the views can't be read.
+     */
+    suspend fun queueRest(item: Item): List<Item> = try {
         when (item.kind) {
             Kind.EPISODE -> {
                 val series = item.seriesName
                 val season = item.parentIndex?.toLong()
-                if (series == null || season == null) listOf(item)
+                if (series == null || season == null) emptyList()
                 else {
-                    val rest = queueAfter(item, readAll(Spec.episodes(series, season)))
-                    val next = nextSeason(seasonsOf(series), season)
-                    // Read whole (their subtitles), at most [QUEUE] of them.
-                    listOf(item) + whole((rest.drop(1) + (next?.let { readAll(Spec.episodes(series, it)) }.orEmpty())).take(QUEUE - 1))
+                    val episodes = readAll(Spec.episodes(series, season))
+                    val next = nextSeason(seasonsOf(series), season)?.let { readAll(Spec.episodes(series, it)) }.orEmpty()
+                    whole(restAfter(item, episodes, next, QUEUE)).map { item(it.id) ?: it }
                 }
             }
-            Kind.BOOK -> item.albumName?.let { queueAfter(item, readAll(Spec.bookParts(it))).take(QUEUE) } ?: listOf(item)
-            else -> listOf(item)
+            Kind.BOOK -> item.albumName?.let { restAfter(item, readAll(Spec.bookParts(it)), emptyList(), QUEUE) }.orEmpty()
+            else -> emptyList()
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        listOf(item)
+        emptyList()
     }
 
     /** Where to start `item`: where it was left, unless it was finished. */

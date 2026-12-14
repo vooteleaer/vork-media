@@ -27,7 +27,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
+import androidx.lifecycle.lifecycleScope
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.launch
 
 /**
  * The player's screen. A film or an episode plays here, full screen, with
@@ -92,7 +94,21 @@ class PlayerActivity : ComponentActivity() {
         val ids = intent.getStringArrayListExtra(IDS).orEmpty()
         val items = ids.mapNotNull { Media.item(it) }.filter { it.file != null }
         val start = intent.getLongExtra(POSITION, 0)
+        rest = intent.getStringExtra(REST)?.let { pending.remove(it) }
         if (items.firstOrNull()?.kind?.video == true) playVideo(items, start) else playAudio(items, start)
+    }
+
+    /** What plays after the first items, read once playing has started ([play]'s `rest`). */
+    private var rest: (suspend () -> List<Item>)? = null
+
+    /** Reads [rest] and puts it at the end of [player]'s list. */
+    private fun fillQueue(player: Player) {
+        val r = rest ?: return
+        rest = null
+        lifecycleScope.launch {
+            val more = r().filter { it.file != null }.map { Media.note(it) }
+            if (more.isNotEmpty()) player.addMediaItems(more.map { Playlist.mediaItem(it) })
+        }
     }
 
     private fun playVideo(items: List<Item>, start: Long) {
@@ -133,6 +149,7 @@ class PlayerActivity : ComponentActivity() {
         video = p
         tracker = PlayTracker(p)
         view.player = p
+        fillQueue(p)
     }
 
     private fun playAudio(items: List<Item>, start: Long) {
@@ -152,6 +169,7 @@ class PlayerActivity : ComponentActivity() {
                 c.setMediaItems(items.map { Playlist.mediaItem(it) }, 0, start)
                 c.prepare()
                 c.play()
+                fillQueue(c)
             }
             view.player = c
             view.showController()
@@ -199,14 +217,26 @@ class PlayerActivity : ComponentActivity() {
         private const val IDS = "ids"
         private const val POSITION = "position"
 
-        /** Plays `item` from where it was left (or `from`), then the rest of [queue] (it first: [Media.queueFor] gives one). */
-        fun play(context: Context, item: Item, from: Long? = null, queue: List<Item>? = null) {
-            val list = queue ?: listOf(item)
-            context.startActivity(
-                Intent(context, PlayerActivity::class.java)
-                    .putStringArrayListExtra(IDS, ArrayList(list.map { it.id }))
-                    .putExtra(POSITION, from ?: Media.startAt(item)),
-            )
+        private const val REST = "rest"
+        /** The rests asked for, by a token in their intent (taken by the player that starts). */
+        private val pending = HashMap<String, suspend () -> List<Item>>()
+
+        /**
+         * Plays `item` from where it was left (or `from`), then the rest of
+         * [queue] (it first), then what [rest] reads once playing has started.
+         * Each is noted, so the player finds it by its ID.
+         */
+        fun play(context: Context, item: Item, from: Long? = null, queue: List<Item>? = null, rest: (suspend () -> List<Item>)? = null) {
+            val list = (queue ?: listOf(item)).map { Media.note(it) }
+            val intent = Intent(context, PlayerActivity::class.java)
+                .putStringArrayListExtra(IDS, ArrayList(list.map { it.id }))
+                .putExtra(POSITION, from ?: Media.startAt(item))
+            if (rest != null) {
+                val token = java.util.UUID.randomUUID().toString()
+                pending[token] = rest
+                intent.putExtra(REST, token)
+            }
+            context.startActivity(intent)
         }
 
         /** What's playing in the background (music, an audiobook). */

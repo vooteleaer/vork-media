@@ -126,4 +126,43 @@ class DetailsTest {
         assertEquals(0L, startAt(play("ep", 1, position = 10_000)))
         assertEquals(0L, startAt(null))
     }
+
+    /** Playing starts with the item alone; the rest (its season after it, then the next season) follows, at most [cap] in all. */
+    @Test
+    fun the_rest_of_a_queue_comes_after() {
+        val season = listOf(ep("1", 1, 1), ep("2", 1, 2), ep("3", 1, 3))
+        val next = listOf(ep("4", 2, 1), ep("5", 2, 2))
+        assertEquals(listOf("3", "4", "5"), restAfter(season[1], season, next, 30).map { it.id })
+        assertEquals(listOf("3", "4"), restAfter(season[1], season, next, 3).map { it.id })
+        assertEquals("not in its season: nothing after it", emptyList<String>(), restAfter(ep("9", 1, 9), season, next, 30).map { it.id })
+    }
+
+    /** A finished download plays as kept (its subtitles downloaded with it); else the item seen. */
+    @Test
+    fun a_finished_download_is_the_item_played() {
+        val seen = ep("a", 1, 1)
+        val kept = seen.copy(subtitles = listOf(Sub(MediaFile("tv", "s:1", 0, "srt", null, ""), "srt", "et", false, false)))
+        assertEquals(kept, preferredItem(seen, kept, done = true))
+        assertEquals(seen, preferredItem(seen, kept, done = false))
+        assertEquals(kept, preferredItem(null, kept, done = false))
+        assertNull(preferredItem(null, null, done = true))
+    }
+
+    /** A download made before items were kept with it: kept once the item is seen; one kept bare gets its subtitles when they're seen. */
+    @Test
+    fun a_download_without_its_item_gets_it_when_seen() {
+        val bare = ep("a", 1, 1)
+        val whole = bare.copy(subtitles = listOf(Sub(MediaFile("tv", "s:1", 0, "srt", null, ""), "srt", "et", false, false)))
+        assertTrue(shouldKeep(null, bare, done = true))
+        assertTrue(shouldKeep(bare, whole, done = true))
+        assertTrue(!shouldKeep(whole, bare, done = true))
+        assertTrue(!shouldKeep(null, bare, done = false))
+        // Listed meanwhile by its file, removable, playable from it.
+        val p = placeholderItem("ab12.mkv", 5000)
+        assertEquals("ab12", p.id)
+        assertEquals("ab12.mkv", p.name)
+        assertEquals(Kind.VIDEO, p.kind)
+        assertEquals("mkv", p.file!!.container)
+        assertEquals("", p.file!!.ns)
+    }
 }

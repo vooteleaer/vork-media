@@ -45,6 +45,8 @@ object Downloads {
     val progress = mutableStateMapOf<String, Float>()
     /** The items downloaded or on their way, as kept beside their files. */
     private val items = mutableStateMapOf<String, Item>()
+    /** Finished downloads without their item (made before items were kept): by their file, until the item is seen. */
+    private val placeholders = mutableStateMapOf<String, Item>()
     /** Waiting, in order. */
     private val queue = ArrayDeque<String>()
     var error by mutableStateOf("")
@@ -56,7 +58,23 @@ object Downloads {
         for (id in keptItemIds(names)) {
             runCatching { Item.of(org.json.JSONObject(File(dir, "$id.json").readText())) }.getOrNull()?.let { items[id] = it }
         }
-        for (id in downloadedIds(names)) progress[id] = 1f
+        for (id in downloadedIds(names)) {
+            progress[id] = 1f
+            if (id !in items) names.firstOrNull { it.substringBefore('.') == id && downloadedIds(listOf(it)).isNotEmpty() }
+                ?.let { n -> placeholders[id] = placeholderItem(n, File(dir, n).length()) }
+        }
+    }
+
+    /** A finished download listed by its file only, if [id] is one. */
+    fun placeholder(id: String): Item? = placeholders[id]
+
+    /** An item seen (a screen, a read): kept beside its finished download if that has none yet, or none with subtitles. */
+    fun noted(item: Item) {
+        if (!::dir.isInitialized || item.id in placeholders && item.file?.ns.isNullOrEmpty()) return
+        if (shouldKeep(items[item.id], item, isDone(item))) {
+            keep(item)
+            placeholders.remove(item.id)
+        }
     }
 
     /** A downloaded item (or one on its way) as kept with its file; null if none. */
@@ -113,12 +131,13 @@ object Downloads {
             queue.remove(it.id)
             progress.remove(it.id)
             this.items.remove(it.id)
+            placeholders.remove(it.id)
             dir.listFiles { f -> f.name.startsWith(it.id + ".") }?.forEach { f -> f.delete() }
         }
     }
 
     /** Everything downloaded or on its way. */
-    fun items(): List<Item> = progress.keys.mapNotNull { items[it] }
+    fun items(): List<Item> = progress.keys.mapNotNull { items[it] ?: placeholders[it] }
 
     fun next(): String? = queue.removeFirstOrNull()
 

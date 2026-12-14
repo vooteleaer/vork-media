@@ -443,9 +443,14 @@ fun Details(id: String, ns: String?, go: (Screen) -> Unit) {
     // A file's own record and its folder's pictures and subtitles, read when it opens (a row carries neither);
     // a download has them kept with it (and plays offline).
     LaunchedEffect(id) {
-        val at = item?.file?.ns ?: ns
-        val kept = Downloads.kept(id) != null && item?.let { Downloads.isDone(it) } == true
-        if (at != null && !kept && (item == null || item?.file != null)) Media.fetch(at, id)?.let { item = it }
+        val at = (item?.file?.ns ?: ns)?.ifEmpty { null }
+        val kept = Downloads.kept(id) != null && Downloads.progress[id] == 1f
+        when {
+            kept -> {}
+            // A download listed by its file only: its item looked for in the libraries.
+            at == null && Downloads.placeholder(id) != null -> Media.find(id)?.let { item = it }
+            at != null && (item == null || item?.file != null) -> Media.fetch(at, id)?.let { item = it }
+        }
         read = true
     }
     val it = item ?: run {
@@ -468,24 +473,31 @@ fun Details(id: String, ns: String?, go: (Screen) -> Unit) {
     }
 }
 
+/** Starts playing: [start] an item from where it was left (or a time given); [busy] while its first read runs. */
+private class Starter(val busy: () -> Boolean, val start: (Item, Long?) -> Unit)
+
 /**
- * Plays an item from where it was left (or from a time given), going on by
- * itself with what follows it ([Media.queueFor]: the rest of its season and
- * the next, a book's next parts), read when it's asked for.
+ * Plays an item from where it was left (or from a time given) as soon as it
+ * is read whole (its subtitles; [Media.queueHead]), then goes on by itself
+ * with what follows it, read once playing has started ([Media.queueRest]:
+ * the rest of its season and the next, a book's next parts).
  */
 @Composable
-private fun rememberPlay(): (Item, Long?) -> Unit {
+private fun rememberStarter(): Starter {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    return { item, from ->
-        if (!busy) {
-            busy = true
-            scope.launch {
-                try {
-                    PlayerActivity.play(context, item, from, Media.queueFor(item))
-                } finally {
-                    busy = false
+    return remember {
+        Starter({ busy }) { item, from ->
+            if (!busy) {
+                busy = true
+                scope.launch {
+                    try {
+                        val head = Media.queueHead(item)
+                        PlayerActivity.play(context, head, from, rest = { Media.queueRest(head) })
+                    } finally {
+                        busy = false
+                    }
                 }
             }
         }
@@ -568,7 +580,8 @@ private fun MarkButton(items: List<Item>) {
 @Composable
 private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
     val play = Media.plays[item.id]
-    val start = rememberPlay()
+    val starter = rememberStarter()
+    val start = starter.start
     val focus = remember { FocusRequester() }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
@@ -590,6 +603,7 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
                         }
                     }
                 }
+                if (starter.busy()) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                 Spacer(Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DownloadButton(listOf(item))
@@ -633,7 +647,8 @@ private fun heldItems(src: RowSource?): List<Item> {
 @Composable
 private fun SeriesDetails(item: Item, go: (Screen) -> Unit) {
     val name = item.group ?: item.seriesName ?: item.name
-    val start = rememberPlay()
+    val starter = rememberStarter()
+    val start = starter.start
     val seasonsSrc = ownGroups("seasons|$name") { GroupSpec.seasons(name) }
     val seasons = seasonsSrc?.let { s -> s.version; seasonNumbers(s.groups.map { it.value }) }.orEmpty()
     var chosen by remember(name) { mutableStateOf<Long?>(null) }
@@ -659,6 +674,7 @@ private fun SeriesDetails(item: Item, go: (Screen) -> Unit) {
                     Icon(Icons.Filled.Replay, null)
                     Text(tr(R.string.watch_again_from, first.parentIndex ?: 0, first.index ?: 0))
                 }
+                if (starter.busy()) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                 Spacer(Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DownloadButton(held)
@@ -712,7 +728,10 @@ private fun AlbumDetails(item: Item) {
     var album by remember(item.id) { mutableStateOf<AlbumRead?>(null) }
     var failed by remember(item.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(item.id, Media.generation) {
-        val key = item.group ?: return@LaunchedEffect
+        val key = item.group ?: run {
+            failed = tr(R.string.gone)
+            return@LaunchedEffect
+        }
         try {
             album = Media.album(key)
             failed = null
