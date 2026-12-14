@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
 fun App() {
     val stack = remember { mutableStateListOf<Screen>(Screen.Home) }
     // Where Home's lists were, kept while another screen shows.
-    val homeLists = remember { HomeLists() }
+    val homeLists = remember { HomeLists { androidx.compose.foundation.lazy.LazyListState() } }
     val scope = rememberCoroutineScope()
     val letIn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { Media.reload() }
     val go: (Screen) -> Unit = { stack.add(it) }

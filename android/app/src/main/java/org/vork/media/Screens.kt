@@ -208,17 +208,14 @@ fun open(item: Item, go: (Screen) -> Unit) {
 
 /**
  * Where Home's lists were: held by the app while another screen shows
- * (Home leaves the composition then), so coming back finds the card opened.
+ * (Home leaves the composition then), so coming back finds the card opened;
+ * started over when the views are opened anew.
  */
-class HomeLists {
-    val column = LazyListState()
-    private val rows = HashMap<String, LazyListState>()
-
-    fun row(title: String): LazyListState = rows.getOrPut(title) { LazyListState() }
-}
+typealias HomeLists = Lists<LazyListState>
 
 @Composable
-fun Home(go: (Screen) -> Unit, lists: HomeLists) {
+fun Home(go: (Screen) -> Unit, held: HomeLists) {
+    val lists = held.at(Media.generation)
     val focus = remember { FocusRequester() }
     val context = LocalContext.current
     val n = 40
@@ -260,13 +257,14 @@ fun Home(go: (Screen) -> Unit, lists: HomeLists) {
     }
     if (rows.isNotEmpty()) SideEffect { Startup.firstRows() }
     // The remote goes to a card once there are cards; only once: a row's live change doesn't move it.
-    val now by rememberUpdatedState(target to rows.map { it.title })
+    val now by rememberUpdatedState(Triple(target, rows.map { it.title }, rows.map { r -> r.items.map { it.id } }))
     LaunchedEffect(Unit) {
         snapshotFlow { now.first }.first { it != null }
         // Its row and place brought on screen first: a card not composed can't take focus.
-        suspend fun bring(): Boolean {
-            val (t, titles) = now
-            val (r, c) = t ?: return false
+        suspend fun bring(first: Boolean): Boolean {
+            val (t, titles, ids) = now
+            // The first card, worked out here: the target in composition follows only after a recomposition.
+            val (r, c) = (if (first) focusTarget(ids, null) else t) ?: return false
             val column = lists.column
             if (column.layoutInfo.visibleItemsInfo.none { it.key == titles[r] }) column.scrollToItem(1 + r)
             val row = lists.row(titles[r])
@@ -279,13 +277,15 @@ fun Home(go: (Screen) -> Unit, lists: HomeLists) {
                 false
             }
         }
-        val asked = bring()
+        val asked = bring(first = false)
         kotlinx.coroutines.delay(150)
         if (!asked || !inside) {
             // Not taken (the card gone meanwhile): the first card.
             Media.focusOn = null
             lists.column.scrollToItem(0)
-            bring()
+            // Home recomposes with the requester on the first card (focusOn is state) before it's asked.
+            androidx.compose.runtime.withFrameNanos { }
+            bring(first = true)
         }
     }
 }

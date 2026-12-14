@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private fun row(id: String, attrs: JSONObject, blocks: List<String> = listOf("cap-$id:100"), item: JSONObject? = null, library: String = "lib") =
@@ -120,6 +121,22 @@ class HomeTest {
         assertEquals(0 to 0, focusTarget(rows, "gone"))
         assertEquals(0 to 0, focusTarget(rows, null))
         assertNull(focusTarget(emptyList(), "e"))
+    }
+
+    /** Home's list positions outlive another screen, but start over when the views are opened anew (a reload, other libraries). */
+    @Test
+    fun list_positions_start_over_with_a_new_generation() {
+        var made = 0
+        val lists = Lists { made++ }
+        lists.at(1)
+        val column = lists.column
+        val films = lists.row("Films")
+        lists.at(1)
+        assertEquals(column, lists.column)
+        assertEquals(films, lists.row("Films"))
+        lists.at(2)
+        assertTrue(column != lists.column)
+        assertTrue(films != lists.row("Films"))
     }
 
     @Test

@@ -318,6 +318,30 @@ fun focusTarget(rows: List<List<String>>, focusOn: String?): Pair<Int, Int>? {
     return rows.indexOfFirst { it.isNotEmpty() } to 0
 }
 
+/**
+ * Where a screen's lists were ([make] makes one list's state): held while
+ * another screen shows, made anew at a new [generation][at] (the views
+ * opened anew: what was there may be gone).
+ */
+class Lists<S>(private val make: () -> S) {
+    private var generation = -1
+    var column: S = make()
+        private set
+    private val rows = HashMap<String, S>()
+
+    /** At generation [g]: the states it had, or new ones if it's another. */
+    fun at(g: Int): Lists<S> {
+        if (g != generation) {
+            generation = g
+            column = make()
+            rows.clear()
+        }
+        return this
+    }
+
+    fun row(title: String): S = rows.getOrPut(title) { make() }
+}
+
 /** The folder of a series an episode at [path] is in: the one above its season's (`Season 1`, `Specials`, `S02`), else its own. */
 fun seriesFolder(path: String): String {
     val own = path.substringBeforeLast('/', "")
@@ -361,7 +385,7 @@ object Media {
     private val loading = Mutex()
 
     /** The card opened last: the remote is put back on it when Home shows again. */
-    var focusOn: String? = null
+    var focusOn by mutableStateOf<String?>(null)
 
     /** Every item a screen showed, by ID: what a details screen, the player and downloads open. */
     private val known = HashMap<String, Item>()
