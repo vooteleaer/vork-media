@@ -33,6 +33,7 @@
     <string name="shuffle"> Shuffle</string>
     <string name="season_n">Season %d</string>
     <string name="specials">Specials</string>
+    <string name="series_empty">No seasons or episodes found for this series. vØrk storage may need updating.</string>
     <string name="parts">%d parts</string>
     <string name="songs">%d songs</string>
     <string name="nothing_downloaded">Nothing downloaded. A film, an episode, a whole season, an album or a book can be kept on this device: Download on its page. Then it plays from here, without the network.</string>

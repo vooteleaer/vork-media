@@ -32,6 +32,7 @@
     <string name="shuffle"> Juhuslikult</string>
     <string name="season_n">%d. hooaeg</string>
     <string name="specials">Eriosad</string>
+    <string name="series_empty">Selle sarja hooaegu ega osi ei leitud. vØrk storage võib vajada uuendamist.</string>
     <string name="parts">%d osa</string>
     <string name="songs">%d lugu</string>
     <string name="nothing_downloaded">Midagi pole alla laaditud. Filmi, osa, terve hooaja, albumi või raamatu saab hoida selles seadmes: selle lehel „Laadi alla“. Siis mängib see siit, ka ilma võrguta.</string>

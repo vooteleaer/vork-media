@@ -3,6 +3,7 @@ package org.vork.media
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -164,5 +165,15 @@ class DetailsTest {
         assertEquals(Kind.VIDEO, p.kind)
         assertEquals("mkv", p.file!!.container)
         assertEquals("", p.file!!.ns)
+    }
+
+    /** Final review Minor 2: a series whose seasons or episodes come back empty (a vorkd without fallback filter keys) says so. */
+    @Test
+    fun a_series_read_empty_says_so() {
+        assertTrue("seasons read, none", seriesEmpty(seasonsRead = true, seasons = emptyList(), episodesRead = false, episodes = 0))
+        assertTrue("a season, its episodes read, none", seriesEmpty(seasonsRead = true, seasons = listOf(1L), episodesRead = true, episodes = 0))
+        assertFalse("still reading the seasons", seriesEmpty(seasonsRead = false, seasons = emptyList(), episodesRead = false, episodes = 0))
+        assertFalse("still reading the episodes", seriesEmpty(seasonsRead = true, seasons = listOf(1L), episodesRead = false, episodes = 0))
+        assertFalse("episodes there", seriesEmpty(seasonsRead = true, seasons = listOf(1L), episodesRead = true, episodes = 3))
     }
 }

@@ -368,6 +368,14 @@ fun seasonNumbers(values: List<String>): List<Long> =
     values.mapNotNull { v -> v.trim().let { it.toLongOrNull() ?: it.toDoubleOrNull()?.toLong() } }.distinct()
         .sortedWith(compareBy<Long> { it == 0L }.thenBy { it })
 
+/**
+ * Whether a series' screen read empty: its seasons read and none, or a
+ * season's episodes read and none (a vorkd without fallback filter keys
+ * finds nothing for `media.series|file.series`). Not while still reading.
+ */
+fun seriesEmpty(seasonsRead: Boolean, seasons: List<Long>, episodesRead: Boolean, episodes: Int): Boolean =
+    seasonsRead && (seasons.isEmpty() || (episodesRead && episodes == 0))
+
 /** The season a series opens at: the one of its episode in [hints] (Next up, Continue watching), else its first. */
 fun startSeason(seasons: List<Long>, series: String, hints: List<Item>): Long? =
     hints.firstOrNull { it.kind == Kind.EPISODE && it.seriesName == series && it.parentIndex?.toLong() in seasons }?.parentIndex?.toLong()

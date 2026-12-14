@@ -690,6 +690,9 @@ private fun SeriesDetails(item: Item, go: (Screen) -> Unit) {
                 }
             }
         }
+        if (seriesEmpty(seasonsSrc != null && seasonsSrc.version > 0, seasons, episodes != null && episodes.version > 0, episodes?.total ?: 0)) item(key = "empty") {
+            Text(tr(R.string.series_empty), Modifier.padding(horizontal = 24.dp, vertical = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (episodes != null) items(episodes.total, key = { i -> episodesKeys[i] ?: "#$i" }) { i ->
             episodes.version
             val e = episodes.peek(i)?.let(::itemOf)
