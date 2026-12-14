@@ -7,7 +7,8 @@
 //! Kinds are filtered by `file.kind` (a filter takes one key); what is shown
 //! and grouped takes `media.*` first: `media.series|file.series`,
 //! `media.season|file.season`, `media.episode|file.episode`. A filter on a
-//! series or season names both keys as alternatives (`a="v" | b="v"`).
+//! series or season takes the same fallback key (`a|b="v"`: vorkd compares
+//! the first key a record has), so an episode is in one series and season.
 
 use std::collections::HashSet;
 
@@ -92,14 +93,14 @@ pub fn quoted(key: &str, value: &str) -> String {
     format!("{key}=\"{value}\"")
 }
 
-/// A series filter on both keys: `media.series="v" | file.series="v"`.
+/// A series filter by its fallback key: `media.series|file.series="v"`.
 fn series_term(series: &str) -> String {
-    SERIES_KEYS.iter().map(|k| quoted(k, series)).collect::<Vec<_>>().join(" | ")
+    quoted(SERIES_KEY, series)
 }
 
-/// A season filter on both keys (numbers, unquoted).
+/// A season filter by its fallback key (a number, unquoted).
 fn season_term(season: i64) -> String {
-    SEASON_KEYS.iter().map(|k| format!("{k}={season}")).collect::<Vec<_>>().join(" | ")
+    format!("{SEASON_KEY}={season}")
 }
 
 fn kind(k: &str) -> String {
@@ -599,19 +600,19 @@ mod tests {
     }
 
     #[test]
-    fn a_seasons_episodes_by_both_keys() {
+    fn a_seasons_episodes_by_fallback_keys() {
         let (terms, order, ..) = view(&Spec::Episodes { series: "Mr. Bean".into(), season: 1 }, 0, 200);
-        assert_eq!(terms, vec!["file.kind=episode", "media.series=\"Mr. Bean\" | file.series=\"Mr. Bean\"", "media.season=1 | file.season=1"]);
+        assert_eq!(terms, vec!["file.kind=episode", "media.series|file.series=\"Mr. Bean\"", "media.season|file.season=1"]);
         assert_eq!(order, vec!["media.episode|file.episode", "path"]);
     }
 
     #[test]
     fn a_series_named_by_a_number_stays_a_name() {
         let (terms, ..) = view(&Spec::Episodes { series: "2019".into(), season: 0 }, 0, 200);
-        assert_eq!(terms[1], "media.series=\"2019\" | file.series=\"2019\"");
-        assert_eq!(terms[2], "media.season=0 | file.season=0");
+        assert_eq!(terms[1], "media.series|file.series=\"2019\"");
+        assert_eq!(terms[2], "media.season|file.season=0");
         let (terms, ..) = group(&GroupSpec::Seasons { series: "2019".into() });
-        assert_eq!(terms, vec!["file.kind=episode", "media.series=\"2019\" | file.series=\"2019\""]);
+        assert_eq!(terms, vec!["file.kind=episode", "media.series|file.series=\"2019\""]);
     }
 
     #[test]
@@ -650,7 +651,7 @@ mod tests {
         assert_eq!(order, vec!["media.season|file.season", "media.episode|file.episode"]);
         assert!(keys.iter().any(|k| k == "block:*"));
         let (terms, key, _, order, ..) = group(&GroupSpec::Seasons { series: "Mr. Bean".into() });
-        assert_eq!(terms, vec!["file.kind=episode", "media.series=\"Mr. Bean\" | file.series=\"Mr. Bean\""]);
+        assert_eq!(terms, vec!["file.kind=episode", "media.series|file.series=\"Mr. Bean\""]);
         assert_eq!(key, "media.season|file.season");
         assert_eq!(order, vec!["media.episode|file.episode"]);
     }
