@@ -402,14 +402,21 @@ pub fn picture_named(ns: &str, folder: &str, found: &[RecordView], names: &[Stri
     Some(Image { ns: ns.to_string(), thumb: named_block(r, "block:thumb").unwrap_or_else(|| full.clone()), full })
 }
 
+/// The record IDs played to their end. By ID alone: a play is kept in the
+/// library chosen for plays, its file may be in another (record IDs are
+/// 128-bit, one library's never another's).
+pub fn played_items(plays: &[Play]) -> HashSet<String> {
+    plays.iter().filter(|p| p.played).map(|p| p.item.clone()).collect()
+}
+
 /// Of a series' `episodes` (library and record, any order), the first after
-/// season and episode `last` that isn't `played` (library, record ID).
-pub fn next_after(last: (i64, i64), episodes: &[(String, RecordView)], played: &HashSet<(String, String)>) -> Option<(String, RecordView)> {
+/// season and episode `last` whose record ID isn't `played`.
+pub fn next_after(last: (i64, i64), episodes: &[(String, RecordView)], played: &HashSet<String>) -> Option<(String, RecordView)> {
     episodes
         .iter()
         .filter_map(|(ns, r)| {
             let (_, s, e) = episode_of(r)?;
-            ((s, e) > last && !played.contains(&(ns.clone(), r.id.clone()))).then_some(((s, e), ns, r))
+            ((s, e) > last && !played.contains(&r.id)).then_some(((s, e), ns, r))
         })
         .min_by_key(|(at, ..)| *at)
         .map(|(_, ns, r)| (ns.clone(), r.clone()))
@@ -544,7 +551,7 @@ impl Library {
     /// unplayed episode after the one played last, read from the series'
     /// season and episode views (not from a whole library).
     pub fn next_up(&self, libraries: &[String], plays: &[Play]) -> Vec<Item> {
-        let played: HashSet<(String, String)> = plays.iter().filter(|p| p.played).map(|p| (p.ns.clone(), p.item.clone())).collect();
+        let played = played_items(plays);
         let mut newest: Vec<&Play> = plays.iter().filter(|p| p.played).collect();
         newest.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
         let mut seen: Vec<String> = Vec::new();
@@ -568,7 +575,7 @@ impl Library {
     }
 
     /// The first unplayed episode of `series` after `last`, a season at a time.
-    fn next_in_series(&self, libraries: &[String], series: &str, last: (i64, i64), played: &HashSet<(String, String)>) -> Option<(String, RecordView)> {
+    fn next_in_series(&self, libraries: &[String], series: &str, last: (i64, i64), played: &HashSet<String>) -> Option<(String, RecordView)> {
         let g = self.group_open(libraries, &GroupSpec::Seasons { series: series.into() }, 0, WHOLE).ok()?;
         self.group_close(g.view);
         let mut seasons: Vec<i64> = g.groups.iter().filter_map(|g| g.value.trim().parse().ok()).filter(|s| *s >= last.0).collect();

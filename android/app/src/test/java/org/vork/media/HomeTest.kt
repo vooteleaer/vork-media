@@ -85,6 +85,14 @@ class HomeTest {
         assertEquals(listOf("p80", "p78", "p76"), basis.map { it.item })
     }
 
+    /** Next up leaves out what was played to its end (here or elsewhere) and what's started (it's in Continue watching). */
+    @Test
+    fun next_up_shows_neither_played_nor_started() {
+        fun ep(id: String) = seriesItem("S").copy(id = id, kind = Kind.EPISODE)
+        val plays = listOf(play("done", 5, played = true), play("started", 6)).associateBy { it.item }
+        assertEquals(listOf("new"), nextUpShown(listOf(ep("done"), ep("started"), ep("new")), plays).map { it.id })
+    }
+
     /** Review Focus 4: a library still without derived keys says how many it hasn't sorted. */
     @Test
     fun not_yet_sorted_is_media_files_less_sorted_ones() {
@@ -102,6 +110,16 @@ class HomeTest {
         // The same record twice (between two ops): the second gets its place as key.
         val twice = stableKeys(listOf(0 to "lib|a", 1 to "lib|a"))
         assertEquals(setOf("lib|a", "#1"), twice.values.toSet())
+    }
+
+    /** Review Focus 3: back on Home, the remote goes to the card opened last (its row and place), else the first card. */
+    @Test
+    fun focus_returns_to_the_card_opened_last() {
+        val rows = listOf(listOf("a", "b"), listOf("c", "d", "e"))
+        assertEquals(1 to 2, focusTarget(rows, "e"))
+        assertEquals(0 to 0, focusTarget(rows, "gone"))
+        assertEquals(0 to 0, focusTarget(rows, null))
+        assertNull(focusTarget(emptyList(), "e"))
     }
 
     @Test

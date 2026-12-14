@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -183,7 +184,7 @@ private fun firstGroups(src: GroupSource?, shelf: Shelf, n: Int): List<Item> {
 private class Shelfrow(val title: String, val items: List<Item>, val total: Int, val all: Screen?)
 
 @Composable
-private fun RowOf(row: Shelfrow, go: (Screen) -> Unit, focusId: String?, focus: FocusRequester) {
+private fun RowOf(row: Shelfrow, go: (Screen) -> Unit, state: LazyListState, focusAt: Int?, focus: FocusRequester) {
     if (row.items.isEmpty()) return
     Row(Modifier.padding(start = 24.dp, top = 20.dp, end = 24.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(row.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -191,9 +192,9 @@ private fun RowOf(row: Shelfrow, go: (Screen) -> Unit, focusId: String?, focus: 
     }
     // Keyed by the item, not its place: a card put in before the one in focus leaves the focus where it was.
     val keys = stableKeys(row.items.mapIndexed { i, it -> i to it.id })
-    LazyRow(contentPadding = PaddingValues(horizontal = 18.dp)) {
-        itemsIndexed(row.items, key = { i, _ -> keys[i] ?: "#$i" }) { _, item ->
-            Card(item, focus = if (item.id == focusId) focus else null) { open(item, go) }
+    LazyRow(state = state, contentPadding = PaddingValues(horizontal = 18.dp)) {
+        itemsIndexed(row.items, key = { i, _ -> keys[i] ?: "#$i" }) { i, item ->
+            Card(item, focus = if (i == focusAt) focus else null) { open(item, go) }
         }
     }
 }
@@ -205,9 +206,20 @@ fun open(item: Item, go: (Screen) -> Unit) {
     go(Screen.Details(item.id, item.file?.ns))
 }
 
+/**
+ * Where Home's lists were: held by the app while another screen shows
+ * (Home leaves the composition then), so coming back finds the card opened.
+ */
+class HomeLists {
+    val column = LazyListState()
+    private val rows = HashMap<String, LazyListState>()
+
+    fun row(title: String): LazyListState = rows.getOrPut(title) { LazyListState() }
+}
+
 @Composable
-fun Home(go: (Screen) -> Unit) {
-    val first = remember { FocusRequester() }
+fun Home(go: (Screen) -> Unit, lists: HomeLists) {
+    val focus = remember { FocusRequester() }
     val context = LocalContext.current
     val n = 40
     val rows = listOf(
@@ -220,12 +232,11 @@ fun Home(go: (Screen) -> Unit) {
         Shelfrow(tr(R.string.music), firstGroups(Media.albums, Shelf.ALBUMS, n), Media.albums?.total ?: 0, Screen.All(Shelf.ALBUMS, tr(R.string.albums))),
         Shelfrow(tr(R.string.audiobooks), firstGroups(Media.books, Shelf.BOOKS, n), Media.books?.total ?: 0, Screen.All(Shelf.BOOKS, tr(R.string.audiobooks))),
     ).filter { it.items.isNotEmpty() }
-    // The card the remote is on: the one opened last, when it's still here; else the first.
-    val focusRow = rows.indexOfFirst { r -> r.items.any { it.id == Media.focusOn } }.takeIf { it >= 0 }
-    val focusId = if (focusRow != null) Media.focusOn else rows.firstOrNull()?.items?.firstOrNull()?.id
-    val focusAt = focusRow ?: 0
+    // The card the remote goes to: the one opened last, when it's still here; else the first.
+    val target = focusTarget(rows.map { r -> r.items.map { it.id } }, Media.focusOn)
+    var inside by remember { mutableStateOf(false) }
     val notSorted = Media.counts.values.sumOf { it.notSorted }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+    LazyColumn(Modifier.fillMaxSize().onFocusChanged { inside = it.hasFocus }, state = lists.column, contentPadding = PaddingValues(bottom = 32.dp)) {
         item(key = "head") {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, top = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("vØrk Media", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -240,7 +251,7 @@ fun Home(go: (Screen) -> Unit) {
             if (notSorted > 0) Text(tr(R.string.not_sorted_hint, notSorted), Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         rows.forEachIndexed { i, row ->
-            item(key = row.title) { RowOf(row, go, if (i == focusAt) focusId else null, first) }
+            item(key = row.title) { RowOf(row, go, lists.row(row.title), target?.takeIf { it.first == i }?.second, focus) }
         }
         if (rows.isEmpty()) item(key = "empty") {
             if (Media.opening) LinearProgressIndicator(Modifier.fillMaxWidth().padding(24.dp))
@@ -248,12 +259,34 @@ fun Home(go: (Screen) -> Unit) {
         }
     }
     if (rows.isNotEmpty()) SideEffect { Startup.firstRows() }
-    // The remote starts on a card once there are cards; only once: a row's live change doesn't move it.
-    val ready by rememberUpdatedState(rows.isNotEmpty())
+    // The remote goes to a card once there are cards; only once: a row's live change doesn't move it.
+    val now by rememberUpdatedState(target to rows.map { it.title })
     LaunchedEffect(Unit) {
-        snapshotFlow { ready }.first { it }
-        kotlinx.coroutines.delay(100)
-        runCatching { first.requestFocus() }
+        snapshotFlow { now.first }.first { it != null }
+        // Its row and place brought on screen first: a card not composed can't take focus.
+        suspend fun bring(): Boolean {
+            val (t, titles) = now
+            val (r, c) = t ?: return false
+            val column = lists.column
+            if (column.layoutInfo.visibleItemsInfo.none { it.key == titles[r] }) column.scrollToItem(1 + r)
+            val row = lists.row(titles[r])
+            if (row.layoutInfo.visibleItemsInfo.none { it.index == c }) row.scrollToItem(c)
+            androidx.compose.runtime.withFrameNanos { }
+            return try {
+                focus.requestFocus()
+                true
+            } catch (e: IllegalStateException) {
+                false
+            }
+        }
+        val asked = bring()
+        kotlinx.coroutines.delay(150)
+        if (!asked || !inside) {
+            // Not taken (the card gone meanwhile): the first card.
+            Media.focusOn = null
+            lists.column.scrollToItem(0)
+            bring()
+        }
     }
 }
 

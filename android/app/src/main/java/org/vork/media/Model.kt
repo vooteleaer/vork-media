@@ -285,6 +285,10 @@ fun continuing(plays: Collection<Play>, n: Int = 20): List<Play> = plays.filter 
 /** What Next up is asked from: the newest plays played to their end, at most [n] (the core reads each one's record). */
 fun nextUpBasis(plays: Collection<Play>, n: Int = 50): List<Play> = plays.filter { it.played }.sortedByDescending { it.atMs }.take(n)
 
+/** Of the core's Next up, those to show: not played to their end (here or on another device), not started (Continue watching has those). */
+fun nextUpShown(items: List<Item>, plays: Map<String, Play>): List<Item> =
+    items.filter { plays[it.id]?.played != true && plays[it.id]?.resumable != true }
+
 /** A library's media files sorted (with derived keys), and those not yet. */
 data class Count(val sorted: Int, val notSorted: Int)
 
@@ -301,6 +305,17 @@ fun stableKeys(held: List<Pair<Int, String>>): Map<Int, String> {
     val out = HashMap<Int, String>(held.size)
     for ((pos, k) in held.sortedBy { it.first }) out[pos] = if (seen.add(k)) k else "#$pos"
     return out
+}
+
+/**
+ * Where the remote goes when Home shows: the row and place of the card
+ * [focusOn] (opened last) if a row still has it, else the first card; null
+ * without cards. [rows] are the rows' item IDs.
+ */
+fun focusTarget(rows: List<List<String>>, focusOn: String?): Pair<Int, Int>? {
+    if (rows.none { it.isNotEmpty() }) return null
+    rows.forEachIndexed { r, ids -> ids.indexOf(focusOn).takeIf { focusOn != null && it >= 0 }?.let { return r to it } }
+    return rows.indexOfFirst { it.isNotEmpty() } to 0
 }
 
 /** The folder of a series an episode at [path] is in: the one above its season's (`Season 1`, `Specials`, `S02`), else its own. */
@@ -650,27 +665,57 @@ object Media {
         // A play record changed (here or on another device): the plays read again.
         playsView?.let { pv ->
             launch {
-                snapshotFlow { pv.version }.collectLatest { v -> if (v > 0) runCatching { syncPlays() } }
+                snapshotFlow { pv.version }.collectLatest { v -> if (v > 0) guarded(playsTrouble) { syncPlays() } }
             }
         }
         launch {
-            snapshotFlow { continuing(plays.values).map { it.item to it.atMs } }.collectLatest { refreshContinuing() }
+            snapshotFlow { continuing(plays.values).map { it.item to it.atMs } }.collectLatest { guarded(continueTrouble) { refreshContinuing() } }
         }
         launch {
             snapshotFlow { nextUpBasis(plays.values).map { it.item } to plays.values.filter { it.resumable }.map { it.item }.toSet() }
                 .collectLatest {
                     // Plays come in bursts (a sync): asked once they settle.
                     delay(500)
-                    refreshNextUp()
+                    guarded(nextUpTrouble) { refreshNextUp() }
                 }
         }
     }
 
     private suspend fun refreshContinuing() {
-        continuing = continuing(plays.values).mapNotNull { runCatching { itemOfPlay(it) }.getOrNull() }
+        var failed: Exception? = null
+        // One play that can't be read leaves out only itself; the error shows.
+        continuing = continuing(plays.values).mapNotNull { p ->
+            try {
+                itemOfPlay(p)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed = e
+                null
+            }
+        }
+        failed?.let { throw it }
     }
 
+    private val playsTrouble = Trouble()
+    private val continueTrouble = Trouble()
     private val nextUpTrouble = Trouble()
+
+    /**
+     * Runs [work]; an error shows through [trouble] (gone once it works
+     * again) instead of ending [followAll]. A cancellation (a newer value
+     * came) goes on up.
+     */
+    private suspend fun guarded(trouble: Trouble, work: suspend () -> Unit) {
+        try {
+            work()
+            trouble.over()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            trouble.show(e)
+        }
+    }
 
     private suspend fun refreshNextUp() {
         val basis = nextUpBasis(plays.values)
@@ -682,13 +727,11 @@ object Media {
         val ps = JSONArray(basis.map { it.json() }).toString()
         val answer = core { Core.nextUp(libs, ps) }
         if (!answer.trimStart().startsWith("[")) {
-            nextUpTrouble.show(runCatching { JSONObject(answer).optString("error") }.getOrDefault(answer))
-            return
+            throw ViewException(if (answer.trimStart().startsWith("{")) JSONObject(answer).optString("error") else answer)
         }
-        nextUpTrouble.over()
         val a = JSONArray(answer)
-        // One already started shows in Continue watching.
-        nextUp = (0 until a.length()).map { know(Item.of(a.getJSONObject(it))) }.filter { plays[it.id]?.resumable != true }
+        // The core knows only the newest played; one played earlier or started is left out here.
+        nextUp = nextUpShown((0 until a.length()).map { know(Item.of(a.getJSONObject(it))) }, plays)
     }
 
     /**

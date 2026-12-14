@@ -64,6 +64,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun App() {
     val stack = remember { mutableStateListOf<Screen>(Screen.Home) }
+    // Where Home's lists were, kept while another screen shows.
+    val homeLists = remember { HomeLists() }
     val scope = rememberCoroutineScope()
     val letIn = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { Media.reload() }
     val go: (Screen) -> Unit = { stack.add(it) }
@@ -119,7 +121,7 @@ fun App() {
         }
         Box(Modifier.weight(1f)) {
             when (val s = stack.last()) {
-                Screen.Home -> Home(go)
+                Screen.Home -> Home(go, homeLists)
                 is Screen.All -> AllOf(s, go)
                 is Screen.Details -> Details(s.id, s.ns, go)
                 Screen.Downloaded -> DownloadsScreen(go)

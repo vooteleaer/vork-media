@@ -109,10 +109,25 @@ fn next_up_is_the_first_unplayed_after_the_last_played() {
     let none = HashSet::new();
     let next = next_after((1, 2), &episodes, &none).unwrap();
     assert_eq!(next.1.id, format!("{:032x}", 3), "S01E03 after S01E02");
-    let played: HashSet<(String, String)> = [("tv".to_string(), format!("{:032x}", 3))].into_iter().collect();
+    let played: HashSet<String> = [format!("{:032x}", 3)].into_iter().collect();
     let next = next_after((1, 2), &episodes, &played).unwrap();
     assert_eq!(next.1.id, format!("{:032x}", 4), "a played S01E03 is skipped");
     assert!(next_after((1, 4), &episodes, &none).is_none(), "nothing after the last");
+}
+
+/// Plays kept in one library (the one chosen for them), the episodes in
+/// another: what was played there still counts as played.
+#[test]
+fn plays_in_another_library_than_the_episodes_count() {
+    use vork_media_core::views::played_items;
+    use vork_media_core::Play;
+    let episodes = vec![ep(1, 1, 1), ep(2, 1, 2), ep(3, 1, 3), ep(4, 1, 4)];
+    let play = |id: u8, played: bool| Play { ns: "state".into(), record: None, item: format!("{id:032x}"), position_ms: 0, duration_ms: 0, played, at_ms: id as u64 };
+    let plays = vec![play(2, true), play(3, true), play(4, false)];
+    let played = played_items(&plays);
+    assert_eq!(played.len(), 2, "only those played to their end");
+    let next = next_after((1, 2), &episodes, &played).unwrap();
+    assert_eq!(next.1.id, format!("{:032x}", 4), "S01E03, played in the state library, is skipped");
 }
 
 /// A card's picture from its folder (one query per card shown): the first of
