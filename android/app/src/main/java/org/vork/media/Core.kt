@@ -23,6 +23,22 @@ object Core {
     external fun libraries(): String
     /** The catalog of the libraries named (a JSON array): `{items, views, errors}`. */
     external fun catalog(libraries: String): String
+    /** Opens a row view (ADR-0041) and reads rows `pos..pos+len`: `{view, version, total, start, rows}`, or `{"error"}`. */
+    external fun viewOpen(libraries: String, spec: String, pos: Long, len: Long): String
+    external fun viewRead(view: Long, pos: Long, len: Long): String
+    /** Waits up to `timeoutMs` for the view to pass `version`: `{version, total, ops}`, `{reset: page}` or `{"error"}`. */
+    external fun viewWait(view: Long, version: Long, pos: Long, len: Long, timeoutMs: Long): String
+    external fun viewClose(view: Long)
+    external fun groupOpen(libraries: String, spec: String, pos: Long, len: Long): String
+    external fun groupRead(view: Long, pos: Long, len: Long): String
+    external fun groupWait(view: Long, version: Long, pos: Long, len: Long, timeoutMs: Long): String
+    external fun groupClose(view: Long)
+    /** Item `id` of library `ns` with its folder's pictures and subtitles: the item JSON, `null`, or `{"error"}`. */
+    external fun item(ns: String, id: String): String
+    /** The album with `audio.albumkey` `key` and its tracks, `null`, or `{"error"}`. */
+    external fun album(libraries: String, key: String): String
+    /** Next up (`plays` as [Play.json] gives, a JSON array): `[item]`. */
+    external fun nextUp(libraries: String, plays: String): String
     /** What was played, from library `ns`: `[play]`, or `{"error"}`. */
     external fun plays(ns: String): String
     /** Writes a play (JSON) to its library: its record's ID, or `error: …`. */
