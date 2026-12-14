@@ -199,9 +199,9 @@ class PlayerActivity : ComponentActivity() {
         private const val IDS = "ids"
         private const val POSITION = "position"
 
-        /** Plays `item` from where it was left (or `from`), then what follows it. */
+        /** Plays `item` from where it was left (or `from`), then the rest of [queue] (it first: [Media.queueFor] gives one). */
         fun play(context: Context, item: Item, from: Long? = null, queue: List<Item>? = null) {
-            val list = queue ?: (listOf(item) + Media.following(item))
+            val list = queue ?: listOf(item)
             context.startActivity(
                 Intent(context, PlayerActivity::class.java)
                     .putStringArrayListExtra(IDS, ArrayList(list.map { it.id }))

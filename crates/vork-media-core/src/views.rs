@@ -335,6 +335,8 @@ pub fn item_of_records(ns: &str, r: &RecordView, folder: &[RecordView]) -> Item 
         }
         Kind::AudioBook => {
             it.artist = text(r, "file.artist").map(|a| (made_id("person", &a), a));
+            // Its book: the books view's group value, so a part goes on with the next ones.
+            it.album = text(r, "file.title").map(|t| (made_id("book", &t), t));
         }
         _ => {}
     }

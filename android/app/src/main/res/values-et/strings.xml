@@ -30,8 +30,11 @@
     <string name="play_ep" formatted="false"> Mängi S%02dE%02d</string>
     <string name="watch_again_from" formatted="false"> Vaata uuesti alates S%02dE%02d</string>
     <string name="shuffle"> Juhuslikult</string>
+    <string name="season_n">%d. hooaeg</string>
+    <string name="specials">Eriosad</string>
+    <string name="parts">%d osa</string>
     <string name="songs">%d lugu</string>
-    <string name="nothing_downloaded">Midagi pole alla laaditud. Filmi, osa, terve sarja, albumi või raamatu saab hoida selles seadmes: selle lehel „Laadi alla“. Siis mängib see siit, ka ilma võrguta.</string>
+    <string name="nothing_downloaded">Midagi pole alla laaditud. Filmi, osa, terve hooaja, albumi või raamatu saab hoida selles seadmes: selle lehel „Laadi alla“. Siis mängib see siit, ka ilma võrguta.</string>
     <string name="libraries">Teegid</string>
     <string name="libraries_about">Media näeb teeke, mida vØrk storage lubab tal kasutada.</string>
     <string name="read_only">%s  (ainult lugemiseks)</string>

@@ -16,6 +16,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -58,6 +60,25 @@ enum class Kind { MOVIES, SHOWS, MUSIC, BOOKS, VIDEOS, MOVIE, SERIES, SEASON, EP
     val tall: Boolean get() = this == MOVIE || this == SERIES || this == SEASON || this == EPISODE
     /** Its own picture is a frame of it: wide. */
     val wide: Boolean get() = this == EPISODE || this == VIDEO
+
+    /** As the core names it ([of] reads it back). */
+    val wire: String
+        get() = when (this) {
+            MOVIES -> "movies"
+            SHOWS -> "shows"
+            MUSIC -> "music"
+            BOOKS -> "books"
+            VIDEOS -> "homevideos"
+            VIDEO -> "video"
+            MOVIE -> "movie"
+            SERIES -> "series"
+            SEASON -> "season"
+            EPISODE -> "episode"
+            ARTIST -> "artist"
+            ALBUM -> "album"
+            TRACK -> "track"
+            BOOK -> "book"
+        }
 
     companion object {
         fun of(s: String): Kind = when (s) {
@@ -123,14 +144,35 @@ data class Item(
             else -> listOfNotNull(year?.toString(), durationMs?.let { duration(it / 1000) }).joinToString(" · ")
         }
 
+    /** As the core's item JSON ([of] reads it back): kept beside a download, so it opens and plays offline. */
+    fun json(): JSONObject {
+        fun f(m: MediaFile) = JSONObject().put("ns", m.ns).put("cap", m.cap).put("size", m.size).put("container", m.container).put("mime", m.mime ?: JSONObject.NULL).put("path", m.path)
+        fun i(m: Img?) = m?.let { JSONObject().put("ns", it.ns).put("thumb", it.thumb).put("full", it.full) } ?: JSONObject.NULL
+        fun named(id: String?, name: String?) = if (id == null && name == null) JSONObject.NULL else JSONObject().put("id", id ?: JSONObject.NULL).put("name", name ?: JSONObject.NULL)
+        return JSONObject()
+            .put("id", id).put("kind", kind.wire).put("name", name).put("sort", sort)
+            .put("parent", parent ?: JSONObject.NULL).put("year", year ?: JSONObject.NULL)
+            .put("index", index ?: JSONObject.NULL).put("parentIndex", parentIndex ?: JSONObject.NULL)
+            .put("series", named(seriesId, seriesName)).put("season", named(null, seasonName))
+            .put("album", named(null, albumName)).put("artist", named(null, artistName))
+            .put("durationMs", durationMs ?: JSONObject.NULL)
+            .put("file", file?.let { f(it) } ?: JSONObject.NULL)
+            .put("subtitles", JSONArray(subtitles.map { s -> JSONObject().put("ns", s.file.ns).put("cap", s.file.cap).put("format", s.format).put("language", s.language ?: JSONObject.NULL).put("forced", s.forced).put("hi", s.hearingImpaired) }))
+            .put("image", i(image)).put("backdrop", i(backdrop))
+            .put("overview", overview ?: JSONObject.NULL).put("match", match ?: JSONObject.NULL)
+            .put("clip", clipStartMs?.let { JSONObject().put("start", it).put("end", clipEndMs ?: JSONObject.NULL) } ?: JSONObject.NULL)
+            .put("group", group ?: JSONObject.NULL)
+            .put("rep", rep?.let { f(it) } ?: JSONObject.NULL)
+    }
+
     companion object {
         private fun JSONObject.str(k: String): String? = if (isNull(k) || !has(k)) null else optString(k).ifEmpty { null }
+        private fun JSONObject.file(k: String): MediaFile? = optJSONObject(k)?.let { MediaFile(it.getString("ns"), it.getString("cap"), it.optLong("size"), it.optString("container"), it.str("mime"), it.optString("path")) }
         private fun JSONObject.int(k: String): Int? = if (isNull(k) || !has(k)) null else optInt(k)
         private fun JSONObject.long(k: String): Long? = if (isNull(k) || !has(k)) null else optLong(k)
         private fun JSONObject.img(k: String): Img? = optJSONObject(k)?.let { Img(it.getString("ns"), it.getString("thumb"), it.getString("full")) }
 
         fun of(j: JSONObject): Item {
-            val f = j.optJSONObject("file")
             val subs = j.optJSONArray("subtitles") ?: JSONArray()
             return Item(
                 id = j.getString("id"),
@@ -147,7 +189,7 @@ data class Item(
                 albumName = j.optJSONObject("album")?.str("name"),
                 artistName = j.optJSONObject("artist")?.str("name"),
                 durationMs = j.long("durationMs"),
-                file = f?.let { MediaFile(it.getString("ns"), it.getString("cap"), it.optLong("size"), it.optString("container"), it.str("mime"), it.optString("path")) },
+                file = j.file("file"),
                 subtitles = (0 until subs.length()).map { subs.getJSONObject(it) }.map {
                     Sub(MediaFile(it.getString("ns"), it.getString("cap"), 0, it.optString("format"), null, ""), it.optString("format"), it.str("language"), it.optBoolean("forced"), it.optBoolean("hi"))
                 },
@@ -157,6 +199,8 @@ data class Item(
                 match = if (j.isNull("match") || !j.has("match")) null else j.optDouble("match"),
                 clipStartMs = j.optJSONObject("clip")?.long("start"),
                 clipEndMs = j.optJSONObject("clip")?.long("end"),
+                group = j.str("group"),
+                rep = j.file("rep"),
             )
         }
     }
@@ -289,6 +333,94 @@ fun nextUpBasis(plays: Collection<Play>, n: Int = 50): List<Play> = plays.filter
 fun nextUpShown(items: List<Item>, plays: Map<String, Play>): List<Item> =
     items.filter { plays[it.id]?.played != true && plays[it.id]?.resumable != true }
 
+/** Where to start an item played as [p] says: where it was left, unless it was finished or barely begun. */
+fun startAt(p: Play?): Long = p?.takeIf { it.resumable }?.positionMs ?: 0
+
+/** What reading the plays of the state library [ns] does: the plays to take from there, the ones to write there. */
+data class PlayMerge(val take: List<Play>, val write: List<Play>)
+
+/**
+ * The plays [there] (the state library [ns]) against those [here]: each
+ * item's latest wins (a position written on another device is taken, Review
+ * Focus 5); one newer here, or played only here, is written there.
+ */
+fun mergePlays(here: Map<String, Play>, there: List<Play>, ns: String): PlayMerge {
+    val take = mutableListOf<Play>()
+    val write = mutableListOf<Play>()
+    for (t in there) {
+        val h = here[t.item]
+        if (h == null || t.atMs >= h.atMs) {
+            if (h != t) take.add(t)
+        } else if (h.record == null || h.ns != ns) write.add(h.copy(ns = ns, record = t.record))
+    }
+    val seen = there.map { it.item }.toSet()
+    write += here.values.filter { it.item !in seen && (it.ns != ns || it.record == null) }.map { it.copy(ns = ns, record = null) }
+    return PlayMerge(take, write)
+}
+
+/**
+ * A series' seasons from its group view's values (`media.season|file.season`:
+ * classify's number for some episodes, the path's for others): one per
+ * number, in order, specials (season 0) last (Review Focus 2).
+ */
+fun seasonNumbers(values: List<String>): List<Long> =
+    values.mapNotNull { v -> v.trim().let { it.toLongOrNull() ?: it.toDoubleOrNull()?.toLong() } }.distinct()
+        .sortedWith(compareBy<Long> { it == 0L }.thenBy { it })
+
+/** The season a series opens at: the one of its episode in [hints] (Next up, Continue watching), else its first. */
+fun startSeason(seasons: List<Long>, series: String, hints: List<Item>): Long? =
+    hints.firstOrNull { it.kind == Kind.EPISODE && it.seriesName == series && it.parentIndex?.toLong() in seasons }?.parentIndex?.toLong()
+        ?: seasons.firstOrNull()
+
+/** Of a season's episodes or a book's parts (in order), the one to play: one started, else the first not played; null when all were. */
+fun nextToPlay(items: List<Item>, plays: Map<String, Play>): Item? =
+    items.firstOrNull { plays[it.id]?.resumable == true } ?: items.firstOrNull { plays[it.id]?.played != true }
+
+/** What plays from [item] on: itself, then what comes after it in [list] (itself alone if it isn't there). */
+fun queueAfter(item: Item, list: List<Item>): List<Item> {
+    val i = list.indexOfFirst { it.id == item.id }
+    return if (i < 0) listOf(item) else listOf(item) + list.drop(i + 1)
+}
+
+/** The season played after [current] ([seasons] as [seasonNumbers] orders them); specials follow none. */
+fun nextSeason(seasons: List<Long>, current: Long): Long? {
+    val i = seasons.indexOf(current)
+    return if (i < 0) null else seasons.getOrNull(i + 1)?.takeIf { it != 0L }
+}
+
+/** An album as the core reads it (`Core.album`): its tracks in play order, cue sheets' tracks clipped. */
+data class AlbumRead(val name: String, val artist: String?, val year: Int?, val cover: Img?, val tracks: List<Item>)
+
+fun albumRead(j: JSONObject): AlbumRead {
+    fun JSONObject.s(k: String): String? = if (isNull(k) || !has(k)) null else optString(k).ifEmpty { null }
+    fun JSONObject.l(k: String): Long? = if (isNull(k) || !has(k)) null else optLong(k)
+    val cover = j.optJSONObject("cover")?.let { Img(it.getString("ns"), it.getString("thumb"), it.getString("full")) }
+    val name = j.optString("name")
+    val a = j.optJSONArray("tracks") ?: JSONArray()
+    val tracks = (0 until a.length()).map { a.getJSONObject(it) }.map { t ->
+        val cap = t.getString("cap")
+        val path = t.optString("path")
+        Item(
+            id = t.getString("id"), kind = Kind.TRACK, name = t.s("title") ?: path.substringAfterLast('/'), sort = "", parent = null,
+            year = t.l("year")?.toInt(), index = t.l("track")?.toInt(), parentIndex = t.l("disc")?.toInt(),
+            seriesId = null, seriesName = null, seasonName = null, albumName = t.s("album") ?: name, artistName = t.s("artist"),
+            durationMs = t.l("duration")?.times(1000),
+            file = MediaFile(t.getString("ns"), cap, cap.substringAfterLast(':').toLongOrNull() ?: 0, path.substringAfterLast('.', "").lowercase(), t.s("mime"), path),
+            subtitles = emptyList(), image = cover, backdrop = null,
+            clipStartMs = t.l("clipStart"), clipEndMs = t.l("clipEnd"),
+        )
+    }
+    return AlbumRead(name, j.s("artist"), j.l("year")?.toInt(), cover, tracks)
+}
+
+/** Of a downloads folder's [names], the items whose file is all there (`<id>.<ext>`; not `.part`, a subtitle or the kept item). */
+fun downloadedIds(names: List<String>): Set<String> =
+    names.filter { !it.endsWith(".part") && !it.endsWith(".json") && it.count { c -> c == '.' } == 1 }.map { it.substringBefore('.') }.toSet()
+
+/** Of a downloads folder's [names], the items kept beside their download (`<id>.json`). */
+fun keptItemIds(names: List<String>): Set<String> =
+    names.filter { it.endsWith(".json") && it.count { c -> c == '.' } == 1 }.map { it.substringBefore('.') }.toSet()
+
 /** A library's media files sorted (with derived keys), and those not yet. */
 data class Count(val sorted: Int, val notSorted: Int)
 
@@ -389,6 +521,8 @@ object Media {
 
     /** Every item a screen showed, by ID: what a details screen, the player and downloads open. */
     private val known = HashMap<String, Item>()
+    /** Items read whole (`Core.item`: with their folder's subtitles and pictures), not again. */
+    private val readWhole: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** Item IDs no library has (a play of a file since deleted): not looked for again until a reload. */
     private val missing = HashSet<String>()
 
@@ -468,7 +602,7 @@ object Media {
     private val shownJson: String get() = JSONArray(shown).toString()
 
     /** An item a screen showed. */
-    fun item(id: String?): Item? = id?.let { known[it] }
+    fun item(id: String?): Item? = id?.let { known[it] ?: Downloads.kept(it) }
 
     /** Notes an item shown, for the screens that open it. */
     fun know(item: Item): Item {
@@ -488,7 +622,7 @@ object Media {
             error = j.optString("error")
             return null
         }
-        return know(Item.of(j))
+        return know(Item.of(j)).also { readWhole.add(it.id) }
     }
 
     /** The item a play is of: in the play's library first, else in another shown. */
@@ -506,35 +640,91 @@ object Media {
         return null
     }
 
-    // --- The children of what's seen (Task 4 reads them from views) ---
+    // --- What a screen reads whole: a season's episodes, a book's parts, an album ---
 
-    fun childrenOf(id: String): List<Item> = known.values.filter { it.parent == id }.sortedWith(order)
-
-    private val order = compareBy<Item>({ it.parentIndex ?: 0 }, { it.index ?: Int.MAX_VALUE }, { it.sort })
-
-    fun descendants(id: String): List<Item> {
-        val out = mutableListOf<Item>()
-        val stack = ArrayDeque(listOf(id))
-        while (stack.isNotEmpty()) for (c in childrenOf(stack.removeLast())) {
-            out.add(c)
-            stack.add(c.id)
-        }
-        return out
+    /** The items of row view [spec] over the libraries shown, read once (at most [max]; a season, a book), each noted. */
+    suspend fun readAll(spec: JSONObject, max: Long = 2000): List<Item> {
+        val libs = shownJson
+        val page = JSONObject(core { Core.viewOpen(libs, spec.toString(), 0, max) })
+        if (page.has("error")) throw ViewException(page.optString("error"))
+        core { Core.viewClose(page.getLong("view")) }
+        val rows = page.getJSONArray("rows")
+        // One read whole already (a screen's, with its subtitles) is kept.
+        return (0 until rows.length()).mapNotNull { itemOf(Row.of(rows.getJSONObject(it))) }.map { known[it.id] ?: know(it) }
     }
 
-    /** A series' episodes seen, in order, seasons first to last (specials last). */
-    fun episodesOf(series: String): List<Item> = known.values.filter { it.kind == Kind.EPISODE && it.seriesId == series }
-        .sortedWith(compareBy<Item>({ if ((it.parentIndex ?: 0) == 0) Int.MAX_VALUE else it.parentIndex!! }, { it.index ?: Int.MAX_VALUE }))
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val wholeReads = Dispatchers.IO.limitedParallelism(4)
 
-    /** What plays after `item`: the rest of its season or album, the next season's episodes. */
-    fun following(item: Item): List<Item> = when (item.kind) {
-        Kind.EPISODE -> item.seriesId?.let { s -> episodesOf(s).dropWhile { it.id != item.id }.drop(1) }.orEmpty()
-        Kind.TRACK -> item.parent?.let { p -> childrenOf(p).dropWhile { it.id != item.id }.drop(1) }.orEmpty()
-        else -> emptyList()
+    /**
+     * [items] read whole (`Core.item`: their folder's subtitles and pictures;
+     * one folder's query is cached, so a season costs about one), those not
+     * read yet; one that can't be read stays as it was.
+     */
+    private suspend fun whole(items: List<Item>): List<Item> = coroutineScope {
+        val read = items.map { it ->
+            async(wholeReads) {
+                val f = it.file
+                if (f == null || it.id in readWhole) null
+                else runCatching { Core.item(f.ns, it.id).trim() }.getOrNull()?.takeIf { a -> a.startsWith("{") }
+                    ?.let { a -> JSONObject(a).takeIf { j -> !j.has("error") }?.let { j -> Item.of(j) } }
+            }
+        }.awaitAll()
+        items.zip(read) { it, r -> if (r == null) it else know(r).also { readWhole.add(r.id) } }
+    }
+
+    /** A series' seasons (its group value), read once: one per number, specials last. */
+    suspend fun seasonsOf(series: String): List<Long> {
+        val libs = shownJson
+        val g = JSONObject(core { Core.groupOpen(libs, GroupSpec.seasons(series).toString(), 0, 2000) })
+        if (g.has("error")) throw ViewException(g.optString("error"))
+        core { Core.groupClose(g.getLong("view")) }
+        val a = g.getJSONArray("groups")
+        return seasonNumbers((0 until a.length()).map { a.getJSONObject(it).getString("value") })
+    }
+
+    /** Album [key] (`audio.albumkey`) with its tracks, each noted; null if none has it. */
+    suspend fun album(key: String): AlbumRead? {
+        val libs = shownJson
+        val answer = core { Core.album(libs, key) }.trim()
+        if (answer == "null") return null
+        val j = JSONObject(answer)
+        if (j.has("error")) throw ViewException(j.optString("error"))
+        return albumRead(j).also { a -> a.tracks.forEach { know(it) } }
+    }
+
+    /**
+     * What plays from [item] on (the player goes on by itself): an episode's
+     * season from it, then the next season's episodes (not specials after
+     * the last); a book's part, then its next parts; else itself. Read from
+     * the views when asked; itself alone if they can't be read.
+     */
+    private const val QUEUE = 30
+
+    suspend fun queueFor(item: Item): List<Item> = try {
+        when (item.kind) {
+            Kind.EPISODE -> {
+                val series = item.seriesName
+                val season = item.parentIndex?.toLong()
+                if (series == null || season == null) listOf(item)
+                else {
+                    val rest = queueAfter(item, readAll(Spec.episodes(series, season)))
+                    val next = nextSeason(seasonsOf(series), season)
+                    // Read whole (their subtitles), at most [QUEUE] of them.
+                    listOf(item) + whole((rest.drop(1) + (next?.let { readAll(Spec.episodes(series, it)) }.orEmpty())).take(QUEUE - 1))
+                }
+            }
+            Kind.BOOK -> item.albumName?.let { queueAfter(item, readAll(Spec.bookParts(it))).take(QUEUE) } ?: listOf(item)
+            else -> listOf(item)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        listOf(item)
     }
 
     /** Where to start `item`: where it was left, unless it was finished. */
-    fun startAt(item: Item): Long = plays[item.id]?.takeIf { it.resumable }?.positionMs ?: 0
+    fun startAt(item: Item): Long = startAt(plays[item.id])
 
     // --- The views ---
 
@@ -819,17 +1009,9 @@ object Media {
         val answer = core { Core.plays(ns) }
         if (answer.trimStart().startsWith("{")) return@withLock
         val a = JSONArray(answer)
-        val newer = mutableListOf<Play>()
-        for (i in 0 until a.length()) {
-            val there = Play.of(a.getJSONObject(i))
-            val here = plays[there.item]
-            if (here == null || there.atMs >= here.atMs) {
-                if (here != there) plays[there.item] = there
-            } else if (here.record == null || here.ns != ns) newer.add(here.copy(ns = ns, record = there.record))
-        }
-        // What was played here and isn't there yet.
-        val seen = (0 until a.length()).map { a.getJSONObject(it).getString("item") }.toSet()
-        newer += plays.values.filter { it.item !in seen && (it.ns != ns || it.record == null) }.map { it.copy(ns = ns, record = null) }
+        val m = mergePlays(plays.toMap(), (0 until a.length()).map { Play.of(a.getJSONObject(it)) }, ns)
+        for (p in m.take) plays[p.item] = p
+        val newer = m.write
         saveLocalPlays()
         for (p in newer) write(p)
     }
@@ -858,10 +1040,9 @@ object Media {
         if (flush && stateLibrary != null) scope.launch { syncing.withLock { write(p) } }
     }
 
-    /** Marks an item (and, for a series or season, everything of it seen) played or not. */
-    fun markPlayed(item: Item, on: Boolean) {
-        val targets = if (item.kind.playable) listOf(item) else descendants(item.id).filter { it.kind.playable }
-        for (t in targets) {
+    /** Marks items (one, or a season's episodes shown) played or not. */
+    fun markPlayed(targets: List<Item>, on: Boolean) {
+        for (t in targets.filter { it.kind.playable }) {
             val had = plays[t.id]
             val p = Play(stateLibrary ?: "", had?.record?.takeIf { had.ns == stateLibrary }, t.id, 0, t.durationMs ?: had?.durationMs ?: 0, on, System.currentTimeMillis())
             plays[t.id] = p

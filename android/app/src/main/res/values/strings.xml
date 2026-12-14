@@ -31,8 +31,11 @@
     <string name="play_ep" formatted="false"> Play S%02dE%02d</string>
     <string name="watch_again_from" formatted="false"> Watch again from S%02dE%02d</string>
     <string name="shuffle"> Shuffle</string>
+    <string name="season_n">Season %d</string>
+    <string name="specials">Specials</string>
+    <string name="parts">%d parts</string>
     <string name="songs">%d songs</string>
-    <string name="nothing_downloaded">Nothing downloaded. A film, an episode, a whole series, an album or a book can be kept on this device: Download on its page. Then it plays from here, without the network.</string>
+    <string name="nothing_downloaded">Nothing downloaded. A film, an episode, a whole season, an album or a book can be kept on this device: Download on its page. Then it plays from here, without the network.</string>
     <string name="libraries">Libraries</string>
     <string name="libraries_about">Media sees the libraries vØrk storage lets it use.</string>
     <string name="read_only">%s  (read only)</string>

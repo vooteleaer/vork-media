@@ -440,20 +440,24 @@ fun SearchScreen(go: (Screen) -> Unit) {
 fun Details(id: String, ns: String?, go: (Screen) -> Unit) {
     var item by remember(id) { mutableStateOf(Media.item(id)) }
     var read by remember(id) { mutableStateOf(false) }
-    // A file's own record and its folder's pictures and subtitles, read when it opens (a row carries neither).
+    // A file's own record and its folder's pictures and subtitles, read when it opens (a row carries neither);
+    // a download has them kept with it (and plays offline).
     LaunchedEffect(id) {
         val at = item?.file?.ns ?: ns
-        if (at != null && (item == null || item?.file != null)) Media.fetch(at, id)?.let { item = it }
+        val kept = Downloads.kept(id) != null && item?.let { Downloads.isDone(it) } == true
+        if (at != null && !kept && (item == null || item?.file != null)) Media.fetch(at, id)?.let { item = it }
         read = true
     }
     val it = item ?: run {
         if (read) Text(tr(R.string.gone), Modifier.padding(24.dp)) else LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
-    when (it.kind) {
-        Kind.SERIES, Kind.SEASON -> SeriesDetails(it, go)
-        Kind.ALBUM -> AlbumDetails(it)
-        Kind.ARTIST -> {
+    when {
+        it.kind == Kind.SERIES || it.kind == Kind.SEASON -> SeriesDetails(it, go)
+        it.kind == Kind.ALBUM -> AlbumDetails(it)
+        // An audiobook's group: its parts. A part (a file) plays as itself.
+        it.kind == Kind.BOOK && it.file == null -> BookDetails(it, go)
+        it.kind == Kind.ARTIST -> {
             val albums = ownGroups(it.id) { it.group?.let { a -> GroupSpec.artistAlbums(a) } }
             Column(Modifier.fillMaxSize()) {
                 Text(it.name, Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
@@ -464,13 +468,50 @@ fun Details(id: String, ns: String?, go: (Screen) -> Unit) {
     }
 }
 
+/**
+ * Plays an item from where it was left (or from a time given), going on by
+ * itself with what follows it ([Media.queueFor]: the rest of its season and
+ * the next, a book's next parts), read when it's asked for.
+ */
+@Composable
+private fun rememberPlay(): (Item, Long?) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    return { item, from ->
+        if (!busy) {
+            busy = true
+            scope.launch {
+                try {
+                    PlayerActivity.play(context, item, from, Media.queueFor(item))
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+}
+
+/** Asks for [focus] once, when [ready] first holds (a button that shows once its list is read). */
+@Composable
+private fun FocusOnce(focus: FocusRequester, ready: Boolean) {
+    var asked by remember { mutableStateOf(false) }
+    LaunchedEffect(ready) {
+        if (ready && !asked) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { focus.requestFocus() }
+            asked = true
+        }
+    }
+}
+
 @Composable
 private fun Header(item: Item, content: @Composable () -> Unit) {
     // Side by side on a TV or a tablet; the picture above the text on a phone held upright.
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val narrow = maxWidth < 600.dp
         val picture = @Composable { w: androidx.compose.ui.unit.Dp ->
-            Picture(item.image, item.kind, 600, Modifier.width(w).aspectRatio(if (item.kind.wide) 16f / 9f else if (item.kind.tall) 2f / 3f else 1f).clip(RoundedCornerShape(10.dp)))
+            Picture(item.image ?: Pictures.cached(item), item.kind, 600, Modifier.width(w).aspectRatio(if (item.kind.wide) 16f / 9f else if (item.kind.tall) 2f / 3f else 1f).clip(RoundedCornerShape(10.dp)))
         }
         val text = @Composable {
             Text(item.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -495,42 +536,55 @@ private fun Header(item: Item, content: @Composable () -> Unit) {
     }
 }
 
+/** Download (or remove) [items]: one, a season's episodes shown, an album's tracks, a book's parts. */
 @Composable
-private fun DownloadButton(item: Item) {
-    val state = Downloads.state(item)
+private fun DownloadButton(items: List<Item>) {
+    val state = Downloads.state(items)
     when {
-        state == null -> OutlinedButton(onClick = { Downloads.download(item) }, Modifier.focusRing()) {
+        items.none { it.file != null } -> {}
+        state == null -> OutlinedButton(onClick = { Downloads.download(items) }, Modifier.focusRing()) {
             Icon(Icons.Filled.Download, null)
             Text(tr(R.string.download))
         }
-        state >= 1f -> OutlinedButton(onClick = { Downloads.remove(item) }, Modifier.focusRing()) {
+        state >= 1f -> OutlinedButton(onClick = { Downloads.remove(items) }, Modifier.focusRing()) {
             Icon(Icons.Filled.Delete, null)
             Text(tr(R.string.remove_download))
         }
-        else -> OutlinedButton(onClick = { Downloads.remove(item) }, Modifier.focusRing()) { Text(tr(R.string.downloading_stop, (state * 100).toInt())) }
+        else -> OutlinedButton(onClick = { Downloads.remove(items) }, Modifier.focusRing()) { Text(tr(R.string.downloading_stop, (state * 100).toInt())) }
+    }
+}
+
+/** Mark [items] played, or not once all are. */
+@Composable
+private fun MarkButton(items: List<Item>) {
+    if (items.isEmpty()) return
+    val played = items.all { Media.plays[it.id]?.played == true }
+    OutlinedButton(onClick = { Media.markPlayed(items, !played) }, Modifier.focusRing()) {
+        Icon(Icons.Filled.CheckCircle, null)
+        Text(tr(if (played) R.string.mark_unplayed else R.string.mark_played))
     }
 }
 
 @Composable
 private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
-    val context = LocalContext.current
     val play = Media.plays[item.id]
+    val start = rememberPlay()
     val focus = remember { FocusRequester() }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Header(item) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (play != null && play.resumable) {
-                        Button(onClick = { PlayerActivity.play(context, item) }, Modifier.focusRing().focusRequester(focus)) {
+                        Button(onClick = { start(item, null) }, Modifier.focusRing().focusRequester(focus)) {
                             Icon(Icons.Filled.PlayArrow, null)
                             Text(tr(R.string.resume_from, duration(play.positionMs / 1000)))
                         }
-                        OutlinedButton(onClick = { PlayerActivity.play(context, item, from = 0) }, Modifier.focusRing()) {
+                        OutlinedButton(onClick = { start(item, 0) }, Modifier.focusRing()) {
                             Icon(Icons.Filled.Replay, null)
                             Text(tr(R.string.from_start))
                         }
                     } else {
-                        Button(onClick = { PlayerActivity.play(context, item, from = 0) }, Modifier.focusRing().focusRequester(focus)) {
+                        Button(onClick = { start(item, 0) }, Modifier.focusRing().focusRequester(focus)) {
                             Icon(Icons.Filled.PlayArrow, null)
                             Text(tr(R.string.play))
                         }
@@ -538,12 +592,8 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
                 }
                 Spacer(Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DownloadButton(item)
-                    val played = play?.played == true
-                    OutlinedButton(onClick = { Media.markPlayed(item, !played) }, Modifier.focusRing()) {
-                        Icon(Icons.Filled.CheckCircle, null)
-                        Text(tr(if (played) R.string.mark_unplayed else R.string.mark_played))
-                    }
+                    DownloadButton(listOf(item))
+                    MarkButton(listOf(item))
                 }
                 if (Downloads.error.isNotEmpty()) Text(Downloads.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(16.dp))
@@ -564,47 +614,77 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 }
 
+/** A season's name: "Season 2", or "Specials" for season 0. */
+private fun seasonLabel(n: Long): String = if (n == 0L) tr(R.string.specials) else tr(R.string.season_n, n.toInt())
+
+/** The items of a row view held (a season's episodes, a book's parts), in order. */
+private fun heldItems(src: RowSource?): List<Item> {
+    if (src == null) return emptyList()
+    src.version
+    return src.held().mapNotNull { (_, r) -> itemOf(r) }
+}
+
+/**
+ * A series: its seasons (a group view, one per number, specials last), the
+ * season chosen's episodes (a row view, in order), and the one to play next.
+ * A season is the one of the episode being watched (Next up, Continue
+ * watching), else the first.
+ */
 @Composable
 private fun SeriesDetails(item: Item, go: (Screen) -> Unit) {
-    val context = LocalContext.current
-    val series = if (item.kind == Kind.SEASON) Media.item(item.parent) ?: item else item
-    val seasons = Media.childrenOf(series.id).sortedBy { if ((it.index ?: 0) == 0) Int.MAX_VALUE else it.index!! }
-    var chosen by remember(item.id) { mutableStateOf(if (item.kind == Kind.SEASON) item.id else seasons.firstOrNull { s -> Media.childrenOf(s.id).any { Media.plays[it.id]?.played != true } }?.id ?: seasons.firstOrNull()?.id) }
-    val episodes = chosen?.let { Media.childrenOf(it) }.orEmpty()
-    val next = Media.episodesOf(series.id).firstOrNull { Media.plays[it.id]?.played != true }
+    val name = item.group ?: item.seriesName ?: item.name
+    val start = rememberPlay()
+    val seasonsSrc = ownGroups("seasons|$name") { GroupSpec.seasons(name) }
+    val seasons = seasonsSrc?.let { s -> s.version; seasonNumbers(s.groups.map { it.value }) }.orEmpty()
+    var chosen by remember(name) { mutableStateOf<Long?>(null) }
+    val season = chosen?.takeIf { it in seasons } ?: startSeason(seasons, name, Media.nextUp + Media.continuing)
+    val episodes = ownRows("episodes|$name|$season") { season?.let { Spec.episodes(name, it) } }
+    val held = heldItems(episodes)
+    val next = nextToPlay(held, Media.plays)
+    val first = held.firstOrNull()
     val focus = remember { FocusRequester() }
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            Header(series) {
-                val first = Media.episodesOf(series.id).firstOrNull()
-                if (next != null) Button(onClick = { PlayerActivity.play(context, next) }, Modifier.focusRing().focusRequester(focus)) {
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    // The rows on screen are read (a season of hundreds of episodes is read a page at a time); two items come before them.
+    // Keyed by the row (a live insert keeps the focus where it was); one seen twice by its place.
+    val episodesKeys = remember(episodes, episodes?.version) { stableKeys(episodes?.held().orEmpty().map { (p, r) -> p to "${r.library}|${r.id}" }) }
+    if (episodes != null) LoadVisible(episodes) { list.layoutInfo.visibleItemsInfo.map { it.index - 2 }.filter { it >= 0 } }
+    LazyColumn(Modifier.fillMaxSize(), state = list) {
+        item(key = "head") {
+            Header(item.copy(name = name)) {
+                if (next != null) Button(onClick = { start(next, null) }, Modifier.focusRing().focusRequester(focus)) {
                     Icon(Icons.Filled.PlayArrow, null)
                     Text(tr(if (Media.plays[next.id]?.resumable == true) R.string.resume_ep else R.string.play_ep, next.parentIndex ?: 0, next.index ?: 0))
-                } else if (first != null) Button(onClick = { PlayerActivity.play(context, first, from = 0) }, Modifier.focusRing().focusRequester(focus)) {
-                    // All seen: once more from the first episode.
+                } else if (first != null) Button(onClick = { start(first, 0) }, Modifier.focusRing().focusRequester(focus)) {
+                    // The season all seen: once more from its first episode.
                     Icon(Icons.Filled.Replay, null)
                     Text(tr(R.string.watch_again_from, first.parentIndex ?: 0, first.index ?: 0))
                 }
                 Spacer(Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DownloadButton(series)
+                    DownloadButton(held)
+                    MarkButton(held)
                 }
+                if (Downloads.error.isNotEmpty()) Text(Downloads.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
-        item {
+        item(key = "seasons") {
             LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(seasons, key = { it.id }) { s ->
-                    FilterChip(selected = s.id == chosen, onClick = { chosen = s.id }, label = { Text(s.name) })
+                items(seasons, key = { it }) { s ->
+                    FilterChip(selected = s == season, onClick = { chosen = s }, label = { Text(seasonLabel(s)) }, modifier = Modifier.focusRing())
                 }
             }
         }
-        items(episodes, key = { it.id }) { e -> EpisodeRow(e) { open(e, go) } }
+        if (episodes != null) items(episodes.total, key = { i -> episodesKeys[i] ?: "#$i" }) { i ->
+            episodes.version
+            val e = episodes.peek(i)?.let(::itemOf)
+            if (e == null) Spacer(Modifier.height(56.dp)) else EpisodeRow(e) { open(e, go) }
+        }
     }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    FocusOnce(focus, next != null || first != null)
 }
 
 @Composable
-private fun EpisodeRow(e: Item, onClick: () -> Unit) {
+private fun EpisodeRow(e: Item, number: Int? = e.index, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val play = Media.plays[e.id]
     Row(
@@ -613,7 +693,7 @@ private fun EpisodeRow(e: Item, onClick: () -> Unit) {
             .padding(horizontal = 24.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("${e.index ?: ""}", Modifier.width(40.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("${number ?: ""}", Modifier.width(40.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.weight(1f)) {
             Text(e.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             e.overview?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
@@ -625,14 +705,29 @@ private fun EpisodeRow(e: Item, onClick: () -> Unit) {
     }
 }
 
+/** An album: its tracks read when it opens (`Core.album`: cue sheets' tracks too), played in order or shuffled. */
 @Composable
 private fun AlbumDetails(item: Item) {
     val context = LocalContext.current
-    val tracks = Media.childrenOf(item.id)
+    var album by remember(item.id) { mutableStateOf<AlbumRead?>(null) }
+    var failed by remember(item.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(item.id, Media.generation) {
+        val key = item.group ?: return@LaunchedEffect
+        try {
+            album = Media.album(key)
+            failed = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = e.message ?: e.toString()
+        }
+    }
+    val tracks = album?.tracks.orEmpty()
     val focus = remember { FocusRequester() }
+    val shown = album?.let { a -> item.copy(image = a.cover ?: item.image, year = a.year ?: item.year, artistName = a.artist ?: item.artistName) } ?: item
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Header(item) {
+            Header(shown) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { tracks.firstOrNull()?.let { PlayerActivity.play(context, it, 0, tracks) } }, Modifier.focusRing().focusRequester(focus)) {
                         Icon(Icons.Filled.PlayArrow, null)
@@ -642,17 +737,60 @@ private fun AlbumDetails(item: Item) {
                         Icon(Icons.Filled.Shuffle, null)
                         Text(tr(R.string.shuffle))
                     }
-                    DownloadButton(item)
+                    DownloadButton(tracks)
                 }
+                failed?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (album == null && failed == null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
                 val total = tracks.sumOf { it.durationMs ?: 0 } / 1000
-                Text(tr(R.string.songs, tracks.size) + (if (total > 0) " · ${duration(total)}" else ""), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (album != null) Text(tr(R.string.songs, tracks.size) + (if (total > 0) " · ${duration(total)}" else ""), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         items(tracks, key = { it.id }) { t ->
-            EpisodeRow(t) { PlayerActivity.play(context, t, 0, tracks.dropWhile { it.id != t.id }) }
+            EpisodeRow(t) { PlayerActivity.play(context, t, 0, queueAfter(t, tracks)) }
         }
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+}
+
+/** An audiobook: its parts (a row view, by path), the one to go on with, playing on through the rest. */
+@Composable
+private fun BookDetails(item: Item, go: (Screen) -> Unit) {
+    val context = LocalContext.current
+    val title = item.group ?: item.name
+    val parts = ownRows("parts|$title") { Spec.bookParts(title) }
+    val held = heldItems(parts)
+    val next = nextToPlay(held, Media.plays)
+    val focus = remember { FocusRequester() }
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    val partsKeys = remember(parts, parts?.version) { stableKeys(parts?.held().orEmpty().map { (p, r) -> p to "${r.library}|${r.id}" }) }
+    if (parts != null) LoadVisible(parts) { list.layoutInfo.visibleItemsInfo.map { it.index - 1 }.filter { it >= 0 } }
+    LazyColumn(Modifier.fillMaxSize(), state = list) {
+        item(key = "head") {
+            Header(item) {
+                val p = next?.let { Media.plays[it.id] }
+                if (next != null) Button(onClick = { PlayerActivity.play(context, next, null, queueAfter(next, held)) }, Modifier.focusRing().focusRequester(focus)) {
+                    Icon(Icons.Filled.PlayArrow, null)
+                    Text(if (p?.resumable == true) tr(R.string.resume_from, duration(p.positionMs / 1000)) else tr(R.string.play))
+                } else if (held.isNotEmpty()) Button(onClick = { PlayerActivity.play(context, held[0], 0, held) }, Modifier.focusRing().focusRequester(focus)) {
+                    Icon(Icons.Filled.Replay, null)
+                    Text(tr(R.string.from_start))
+                }
+                Spacer(Modifier.height(12.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DownloadButton(held)
+                    MarkButton(held)
+                }
+                if (Downloads.error.isNotEmpty()) Text(Downloads.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                if (parts != null && parts.version > 0) Text(tr(R.string.parts, parts.total), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (parts != null) items(parts.total, key = { i -> partsKeys[i] ?: "#$i" }) { i ->
+            parts.version
+            val p = parts.peek(i)?.let(::itemOf)
+            if (p == null) Spacer(Modifier.height(56.dp)) else EpisodeRow(p, number = i + 1) { open(p, go) }
+        }
+    }
+    FocusOnce(focus, held.isNotEmpty())
 }
 
 @Composable

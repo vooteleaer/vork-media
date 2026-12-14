@@ -34,12 +34,17 @@ import java.util.concurrent.TimeUnit
  * download is the file's bytes from vØrk storage in this app's own storage,
  * with its subtitles; it plays from there. It goes on where it stopped
  * (`.part`), and runs in a foreground service while the screen is off.
+ * Each download keeps its item beside it (`<id>.json`): the list of
+ * downloads, its screens and the player need no vorkd read, so they work
+ * offline.
  */
 object Downloads {
     private lateinit var context: Context
     private lateinit var dir: File
     /** Done ones by item ID: 1f; ones on their way: how far, 0..1. */
     val progress = mutableStateMapOf<String, Float>()
+    /** The items downloaded or on their way, as kept beside their files. */
+    private val items = mutableStateMapOf<String, Item>()
     /** Waiting, in order. */
     private val queue = ArrayDeque<String>()
     var error by mutableStateOf("")
@@ -47,11 +52,20 @@ object Downloads {
     fun start(context: Context) {
         this.context = context.applicationContext
         dir = (context.getExternalFilesDir("downloads") ?: File(context.filesDir, "downloads")).apply { mkdirs() }
-        for (f in dir.listFiles().orEmpty()) {
-            if (f.name.endsWith(".part")) continue
-            val id = f.name.substringBefore('.')
-            if (f.name.count { it == '.' } == 1) progress[id] = 1f
+        val names = dir.list().orEmpty().toList()
+        for (id in keptItemIds(names)) {
+            runCatching { Item.of(org.json.JSONObject(File(dir, "$id.json").readText())) }.getOrNull()?.let { items[id] = it }
         }
+        for (id in downloadedIds(names)) progress[id] = 1f
+    }
+
+    /** A downloaded item (or one on its way) as kept with its file; null if none. */
+    fun kept(id: String): Item? = items[id]
+
+    /** Keeps [item] beside its download. */
+    private fun keep(item: Item) {
+        items[item.id] = item
+        runCatching { File(dir, "${item.id}.json").writeText(item.json().toString()) }
     }
 
     private fun name(item: Item) = "${item.id}.${item.file?.container?.ifEmpty { "bin" } ?: "bin"}"
@@ -63,22 +77,27 @@ object Downloads {
 
     fun isDone(item: Item) = progress[item.id] == 1f
 
-    /** The playable items in `item` (itself, or a series', season's, album's). */
-    private fun playable(item: Item): List<Item> = if (item.kind.playable) listOf(item) else Media.descendants(item.id).filter { it.kind.playable && it.file != null }
+    private fun playable(items: List<Item>): List<Item> = items.filter { it.kind.playable && it.file != null }
 
-    /** Whether `item` (or all in it) is downloaded or on its way. */
-    fun state(item: Item): Float? {
-        val all = playable(item)
+    /** Whether an item is downloaded or on its way (how far), null if neither. */
+    fun state(item: Item): Float? = state(listOf(item))
+
+    /** Whether [items] (a season's episodes, an album's tracks shown) are downloaded or on their way, all together. */
+    fun state(items: List<Item>): Float? {
+        val all = playable(items)
         if (all.isEmpty()) return null
         val known = all.mapNotNull { progress[it.id] }
         if (known.isEmpty()) return null
         return known.sum() / all.size
     }
 
-    fun download(item: Item) {
+    fun download(item: Item) = download(listOf(item))
+
+    fun download(items: List<Item>) {
         error = ""
-        for (it in playable(item)) {
+        for (it in playable(items)) {
             if (progress[it.id] == null) {
+                keep(it)
                 progress[it.id] = 0f
                 queue.addLast(it.id)
             }
@@ -87,16 +106,19 @@ object Downloads {
         if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
     }
 
-    fun remove(item: Item) {
-        for (it in playable(item)) {
+    fun remove(item: Item) = remove(listOf(item))
+
+    fun remove(items: List<Item>) {
+        for (it in playable(items)) {
             queue.remove(it.id)
             progress.remove(it.id)
+            this.items.remove(it.id)
             dir.listFiles { f -> f.name.startsWith(it.id + ".") }?.forEach { f -> f.delete() }
         }
     }
 
     /** Everything downloaded or on its way. */
-    fun items(): List<Item> = progress.keys.mapNotNull { Media.item(it) }
+    fun items(): List<Item> = progress.keys.mapNotNull { items[it] }
 
     fun next(): String? = queue.removeFirstOrNull()
 
@@ -104,7 +126,12 @@ object Downloads {
 
     /** Fetches one item's file and subtitles. */
     suspend fun fetch(id: String, onProgress: (Float) -> Unit) = withContext(Dispatchers.IO) {
-        val item = Media.item(id) ?: return@withContext
+        val had = items[id] ?: return@withContext
+        // A video read whole (its folder's subtitles: a season's row has none), and kept so.
+        val item = had.file?.takeIf { had.kind.video }?.let { f ->
+            runCatching { Core.item(f.ns, id).trim() }.getOrNull()?.takeIf { it.startsWith("{") }
+                ?.let { org.json.JSONObject(it) }?.takeIf { !it.has("error") }?.let { Item.of(it) }
+        }?.also { keep(it) } ?: had
         val f = item.file ?: return@withContext
         val size = f.cap.substringAfterLast(':').toLongOrNull() ?: return@withContext
         val part = File(dir, name(item) + ".part")
@@ -166,7 +193,7 @@ class DownloadService : Service() {
         if (job?.isActive != true) job = scope.launch {
             while (true) {
                 val id = Downloads.next() ?: break
-                val name = Media.item(id)?.name ?: "…"
+                val name = Downloads.kept(id)?.name ?: "…"
                 var last = -1
                 Downloads.fetch(id) { p ->
                     val pct = (p * 100).toInt()

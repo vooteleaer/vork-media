@@ -148,3 +148,56 @@ fn a_folder_picture_by_the_names_asked_first() {
     assert_eq!((i.thumb.as_str(), i.full.as_str()), ("small", "cap2:1000"), "its small block as the thumb");
     assert!(picture_named("m", "/Music/A/B", &recs, &["front".to_string()]).is_none());
 }
+
+/// Review Focus 1: a file in a series' folder (path: an episode) that
+/// vork-classify matched as a film shows once, under its `file.kind`
+/// (episodes, by `file.series`/`file.season`), titled and pictured by
+/// `media.*`; and a film's file classify called an episode stays a film.
+#[test]
+fn a_file_classify_matched_otherwise_stays_under_its_file_kind() {
+    let r = rec(
+        8,
+        "/Series/Mr. Bean/Season 1/Bean.mkv",
+        &[
+            ("file.kind", s("episode")), ("file.series", s("Mr. Bean")), ("file.season", AttrValue::Int(1)), ("file.episode", AttrValue::Int(14)),
+            ("file.title", s("Bean")), ("media.title", s("Bean: The Ultimate Disaster Movie")), ("media.year", AttrValue::Int(1997)), ("block:poster", AttrValue::Int(1)),
+        ],
+        &["filmposter"],
+    );
+    let folder = vec![rec(9, "/Series/Mr. Bean/Season 1/poster.jpg", &[], &[])];
+    let it = item_of_records("tv", &r, &folder);
+    assert_eq!(it.kind, Kind::Episode, "under its file.kind");
+    assert_eq!(it.name, "Bean: The Ultimate Disaster Movie", "titled by media.title");
+    assert_eq!(it.year, Some(1997));
+    assert_eq!(it.image.as_ref().map(|i| i.full.as_str()), Some("filmposter"), "pictured by classify's poster, not the season's");
+    assert_eq!(it.series.as_ref().map(|s| s.1.as_str()), Some("Mr. Bean"), "in its folder's series");
+    assert_eq!((it.parent_index, it.index), (Some(1), Some(14)));
+
+    let f = rec(
+        10,
+        "/Movies/Bean (1997)/Bean.mkv",
+        &[("file.kind", s("movie")), ("file.title", s("Bean")), ("media.series", s("Mr. Bean")), ("media.season", AttrValue::Int(1)), ("media.episode", AttrValue::Int(14)), ("media.title", s("Bean (special)"))],
+        &[],
+    );
+    let it = item_of_records("films", &f, &[]);
+    assert_eq!(it.kind, Kind::Movie, "a film's file stays a film");
+    assert_eq!(it.name, "Bean (special)");
+    assert!(it.series.is_none() && it.season.is_none(), "not put in a series");
+}
+
+/// An audiobook's part carries its book's title (`file.title`, the group
+/// value of the books view) as its album: playing a part goes on with the
+/// next ones of that book.
+#[test]
+fn a_books_part_carries_its_books_title() {
+    let r = rec(
+        11,
+        "/Books/Orwell/1984/02.mp3",
+        &[("file.kind", s("audiobook")), ("file.title", s("1984")), ("media.title", s("Nineteen Eighty-Four")), ("file.artist", s("George Orwell"))],
+        &[],
+    );
+    let it = item_of_records("books", &r, &[]);
+    assert_eq!(it.kind, Kind::AudioBook);
+    assert_eq!(it.album.as_ref().map(|a| a.1.as_str()), Some("1984"));
+    assert_eq!(item_json(&it)["album"]["name"], "1984");
+}
