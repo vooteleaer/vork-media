@@ -130,6 +130,22 @@ fn plays_in_another_library_than_the_episodes_count() {
     assert_eq!(next.1.id, format!("{:032x}", 4), "S01E03, played in the state library, is skipped");
 }
 
+/// The lookup reads only the film's siblings and the folder's pictures, so
+/// another film in the folder is known by a count, not by its record: a
+/// folder several films share gives none of them its poster.
+#[test]
+fn a_folder_counted_as_shared_gives_no_film_its_poster() {
+    use vork_media_core::views::item_of_found;
+    let r = film(&[("block:thumb", AttrValue::Int(1))], &["frame"]);
+    let shared = item_of_found("films", &r, &folder(), Some(2));
+    assert_eq!(shared.image.as_ref().map(|i| i.thumb.as_str()), Some("frame"), "two videos in the folder: its own frame");
+    assert!(shared.backdrop.is_none());
+    assert_eq!(shared.subtitles.len(), 2, "its subtitles still");
+    let alone = item_of_found("films", &r, &folder(), Some(1));
+    assert_eq!(alone.image.as_ref().map(|i| i.full.as_str()), Some("cap2:1000"), "the only video: the folder's poster");
+    assert_eq!(alone.backdrop.as_ref().map(|i| i.full.as_str()), Some("cap5:1000"));
+}
+
 /// A card's picture from its folder (one query per card shown): the first of
 /// the names asked for that the folder has, images only, its own files only.
 #[test]

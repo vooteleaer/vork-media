@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 const AUDIO_EXT: &[&str] = &["mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "aac", "wav", "aif", "aiff", "alac", "wma", "ape", "wv", "mka", "dsf"];
 const IMAGE_EXT: &[&str] = &["jpg", "jpeg", "png", "webp", "gif"];
 /// Names a folder's cover goes by, the first preferred.
-const COVER_NAMES: &[&str] = &["cover", "folder", "front", "album", "albumart", "artist"];
+pub(crate) const COVER_NAMES: &[&str] = &["cover", "folder", "front", "album", "albumart", "artist"];
 
 /// A record as read: where it lives, its attributes and blocks.
 #[derive(Debug, Clone, PartialEq)]

@@ -261,6 +261,14 @@ fn when_name(when: &str) -> Option<String> {
 /// video's (`Film.et.forced.srt` beside `Film.mkv`). Names, years and numbers
 /// take `media.*` first, then the derived `file.*`.
 pub fn item_of_records(ns: &str, r: &RecordView, folder: &[RecordView]) -> Item {
+    item_of_found(ns, r, folder, None)
+}
+
+/// As [`item_of_records`], from what a narrow lookup found in its folder
+/// ([`sibling_term`]: its own siblings and the folder's pictures, not the
+/// other films): `videos`, when known, is how many videos the folder holds
+/// (itself included), which says whether several films share it.
+pub fn item_of_found(ns: &str, r: &RecordView, folder: &[RecordView], videos: Option<u64>) -> Item {
     let id: Guid = r.id.parse().unwrap_or_else(|_| made_id("record", &r.id));
     let path = text(r, "path").unwrap_or_default();
     let (_, _, stem, ext) = split_name(&path);
@@ -341,12 +349,12 @@ pub fn item_of_records(ns: &str, r: &RecordView, folder: &[RecordView]) -> Item 
         _ => {}
     }
 
-    // Its folder's own files (a `path^` query also finds those below it).
+    // Its folder's own files (a prefix lookup may also find some below it).
     let here = folder_of(&path);
     let own: Vec<&RecordView> = folder.iter().filter(|f| f.id != r.id && text(f, "path").is_some_and(|p| folder_of(&p) == here)).collect();
     let stem_lc = stem.to_lowercase();
     let mut images: Vec<(String, Image)> = Vec::new();
-    let mut videos = 1;
+    let mut videos_here: u64 = 1;
     let mut subs: Vec<Subtitle> = Vec::new();
     for f in &own {
         let fpath = text(f, "path").unwrap_or_default();
@@ -362,13 +370,16 @@ pub fn item_of_records(ns: &str, r: &RecordView, folder: &[RecordView]) -> Item 
                 subs.push(Subtitle { file: file(), language, forced, hearing_impaired: hi });
             }
         } else if catalog::VIDEO.contains(&fext.as_str()) {
-            videos += 1;
+            videos_here += 1;
         }
+    }
+    if let Some(n) = videos {
+        videos_here = n.max(1);
     }
     subs.sort_by(|a, b| a.language.cmp(&b.language));
     it.subtitles = subs;
     // Several films in one folder: its pictures are none of theirs.
-    let shared = !(kind == Kind::Movie && videos > 1);
+    let shared = !(kind == Kind::Movie && videos_here > 1);
     let named = |names: &[String]| names.iter().find_map(|n| images.iter().find(|(s, _)| s == n)).map(|(_, i)| i.clone());
     let own_names = [format!("{stem_lc}-poster"), format!("{stem_lc}-thumb"), stem_lc.clone()];
     let poster_names: Vec<String> = catalog::POSTER.iter().map(|s| s.to_string()).collect();
@@ -402,6 +413,104 @@ pub fn picture_named(ns: &str, folder: &str, found: &[RecordView], names: &[Stri
     let r = names.iter().find_map(|n| images.iter().find(|(s, _)| s == &n.to_lowercase()).map(|(_, r)| *r))?;
     let full = r.blocks.first()?.clone();
     Some(Image { ns: ns.to_string(), thumb: named_block(r, "block:thumb").unwrap_or_else(|| full.clone()), full })
+}
+
+/// How many records a folder lookup reads at most: a film's siblings (its
+/// subtitles, its own and the folder's pictures) are a handful.
+pub const FOLDER_LOOKUP: u64 = 200;
+
+/// How a file name may be spelled: as given, lowercase, capitalized and
+/// uppercase (`poster`, `Poster`, `POSTER`; `Folder.jpg` is Windows' own).
+/// vorkd's prefix terms compare bytes, so each spelling is a term.
+fn spellings(name: &str) -> Vec<String> {
+    let lower = name.to_lowercase();
+    let mut cap = String::new();
+    let mut chars = lower.chars();
+    if let Some(c) = chars.next() {
+        cap.extend(c.to_uppercase());
+        cap.push_str(chars.as_str());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for v in [name.to_string(), lower, cap, name.to_uppercase()] {
+        if !v.is_empty() && !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// One filter item of alternatives on `path`, a narrow prefix each:
+/// `path^="<folder>/<prefix>"`.
+fn path_alternatives(folder: &str, prefixes: impl IntoIterator<Item = String>) -> String {
+    let folder = folder.trim_end_matches('/');
+    let mut seen: Vec<String> = Vec::new();
+    for p in prefixes {
+        let t = quoted("path^", &format!("{folder}/{p}"));
+        if !seen.contains(&t) {
+            seen.push(t);
+        }
+    }
+    seen.join(" | ")
+}
+
+/// The files of `folder` named `<name>.<ext>`, for each of `names` in its
+/// spellings: a folder's poster or cover, never the folder's other files.
+pub fn named_term(folder: &str, names: &[String]) -> String {
+    path_alternatives(folder, names.iter().flat_map(|n| spellings(n)).map(|n| format!("{n}.")))
+}
+
+/// The siblings of a video named `stem` in `folder` that can matter to it:
+/// those named as it (`<stem>.en.srt`, `<stem>-poster.jpg`, `<stem>.jpg`,
+/// the video itself) and the folder's posters and backdrops (`poster.jpg`,
+/// `fanart.jpg`, …). Narrow prefixes only: in a flat folder of a thousand
+/// films this finds one film's few files, not the folder.
+pub fn sibling_term(folder: &str, stem: &str) -> String {
+    let own = spellings(stem).into_iter().flat_map(|s| [format!("{s}."), format!("{s}-")]);
+    let pictures = catalog::POSTER.iter().chain(catalog::BACKDROP).flat_map(|n| spellings(n)).map(|n| format!("{n}."));
+    path_alternatives(folder, own.chain(pictures))
+}
+
+/// The lookups an album's track folder is read with (each a filter's
+/// terms): its covers by name, the images that say which album they are
+/// for (`cover.album`), and its cue sheets.
+pub fn album_folder_lookups(folder: &str) -> Vec<Vec<String>> {
+    let folder = folder.trim_end_matches('/');
+    let names: Vec<String> = music::COVER_NAMES.iter().map(|n| n.to_string()).collect();
+    let here = quoted("path^", &format!("{folder}/"));
+    vec![vec![named_term(folder, &names)], vec![here.clone(), "has:cover.album".to_string()], vec![here, "has:cue.tracks".to_string()]]
+}
+
+/// A windowed view of the records matching `terms` in `ns` (at most
+/// [`FOLDER_LOOKUP`]): no folder lookup can grow with the library.
+pub fn folder_lookup_request(ns: &str, terms: &[String]) -> Request {
+    Request::ViewOpen {
+        libraries: vec![ns.to_string()],
+        terms: terms.to_vec(),
+        // No order: ordering by a key reads that key's whole index in vorkd.
+        order: Vec::new(),
+        // What an item takes from a sibling, and what an album takes from a cover or a cue sheet.
+        keys: strings(&["path", "mime", "size", "block:*", "cover.*", "cue.*"]),
+        blocks: true,
+        window: WindowSpec::Start { pos: 0, len: FOLDER_LOOKUP },
+    }
+}
+
+/// How many videos are in `folder` itself: its videos and those below,
+/// grouped by the folder each is in; the folder's own group sorts first
+/// (a prefix before its longer paths), so one group is read.
+pub fn folder_videos_request(ns: &str, folder: &str) -> Request {
+    let folder = folder.trim_end_matches('/');
+    Request::GroupOpen {
+        libraries: vec![ns.to_string()],
+        terms: vec![quoted("path^", &format!("{folder}/")), "mime^=video/".to_string()],
+        key: "path".to_string(),
+        bucket: "dir".to_string(),
+        order: Vec::new(),
+        desc: false,
+        keys: strings(&["path"]),
+        blocks: false,
+        window: WindowSpec::Start { pos: 0, len: 1 },
+    }
 }
 
 /// The record IDs played to their end. By ID alone: a play is kept in the
@@ -493,45 +602,62 @@ impl Library {
         }
     }
 
-    /// The records in the folder of `path` in library `ns` (its own files
-    /// only); none at the library's root (that would read the whole library).
-    fn folder_records(&self, ns: &str, path: &str) -> Result<Vec<RecordView>, String> {
-        let folder = folder_of(path);
-        if folder.trim_matches('/').is_empty() {
-            return Ok(Vec::new());
-        }
-        let found = self.query(ns, &[&quoted("path^", &format!("{folder}/"))])?;
-        Ok(found.into_iter().filter(|r| text(r, "path").is_some_and(|p| folder_of(&p) == folder)).collect())
+    /// The records of library `ns` matching `terms`, a window of at most
+    /// [`FOLDER_LOOKUP`] (a view opened, read and closed: nothing kept).
+    fn lookup(&self, ns: &str, terms: &[String]) -> Result<Vec<RecordView>, String> {
+        let p = page(self.request(folder_lookup_request(ns, terms))?)?;
+        self.view_close(p.view);
+        Ok(p.rows.into_iter().map(|r| r.record).collect())
+    }
+
+    /// How many videos `folder` of library `ns` holds itself (not below it).
+    fn folder_videos(&self, ns: &str, folder: &str) -> Result<u64, String> {
+        let g = groups(self.request(folder_videos_request(ns, folder))?)?;
+        self.group_close(g.view);
+        let folder = folder.trim_end_matches('/');
+        Ok(g.groups.iter().find(|g| g.value == folder).map_or(0, |g| g.count))
     }
 
     /// Item `id` (a file's record ID) of library `ns` with its folder's
-    /// pictures and subtitles ([`item_of_records`]); None when there is no
-    /// such record.
+    /// pictures and subtitles ([`item_of_found`]); None when there is no
+    /// such record. Its folder is asked for its siblings and pictures only
+    /// ([`sibling_term`]), and for how many videos it holds when a film
+    /// might take the folder's poster; nothing at the library's root.
     pub fn item(&self, ns: &str, id: &str) -> Result<Option<Item>, String> {
         let Some(r) = self.record(ns, id)? else { return Ok(None) };
-        let folder = match text(&r, "path") {
-            Some(p) => self.folder_records(ns, &p)?,
-            None => Vec::new(),
-        };
-        Ok(Some(item_of_records(ns, &r, &folder)))
+        let path = text(&r, "path").unwrap_or_default();
+        let folder = folder_of(&path);
+        if folder.trim_matches('/').is_empty() {
+            return Ok(Some(item_of_records(ns, &r, &[])));
+        }
+        let (_, _, stem, _) = split_name(&path);
+        let found: Vec<RecordView> = self.lookup(ns, &[sibling_term(folder, &stem)])?.into_iter().filter(|f| text(f, "path").is_some_and(|p| folder_of(&p) == folder)).collect();
+        // Whether several films share the folder matters only to a film that may take its pictures.
+        let folder_names: Vec<&str> = catalog::POSTER.iter().chain(catalog::BACKDROP).copied().collect();
+        let folder_picture = found.iter().any(|f| {
+            let (_, _, fstem, fext) = split_name(&text(f, "path").unwrap_or_default());
+            catalog::IMAGE.contains(&fext.as_str()) && folder_names.contains(&fstem.to_lowercase().as_str())
+        });
+        let videos = if text(&r, "file.kind").as_deref() == Some("movie") && folder_picture { Some(self.folder_videos(ns, folder)?) } else { None };
+        Ok(Some(item_of_found(ns, &r, &found, videos)))
     }
 
     /// The picture of `folder` in library `ns` named first in `names` (one
-    /// `path^` query; none at the library's root): a card's poster or cover
-    /// when its row has none of its own.
+    /// narrow lookup, [`named_term`]; none at the library's root): a card's
+    /// poster or cover when its row has none of its own.
     pub fn folder_picture(&self, ns: &str, folder: &str, names: &[String]) -> Result<Option<Image>, String> {
         let folder = folder.trim_end_matches('/');
-        if folder.trim_matches('/').is_empty() {
+        if folder.trim_matches('/').is_empty() || names.is_empty() {
             return Ok(None);
         }
-        let found = self.query(ns, &[&quoted("path^", &format!("{folder}/"))])?;
+        let found = self.lookup(ns, &[named_term(folder, names)])?;
         Ok(picture_named(ns, folder, &found, names))
     }
 
     /// The album whose tracks carry `audio.albumkey` `key` in any of
-    /// `libraries`, as vork-music reads it: its tracks, then the images and
-    /// cue sheets of their folders (only those folders' own files; none for a
-    /// track at the root).
+    /// `libraries`, as vork-music reads it: its tracks, then the covers and
+    /// cue sheets of their folders ([`album_folder_lookups`]: only those
+    /// folders' own files; none for a track at the root).
     pub fn album(&self, libraries: &[String], key: &str) -> Result<Option<Album>, String> {
         let mut recs: Vec<Rec> = Vec::new();
         for ns in libraries {
@@ -539,10 +665,12 @@ impl Library {
             recs.extend(found.iter().map(|r| Rec::from_view(ns, r)));
         }
         for (ns, folder) in music::folder_scans(&recs) {
-            for r in self.query(&ns, &[&quoted("path^", &format!("{folder}/"))])? {
-                let rec = Rec::from_view(&ns, &r);
-                if music::in_folder(&rec, &folder) && !recs.iter().any(|x| x.ns == rec.ns && x.id == rec.id) {
-                    recs.push(rec);
+            for terms in album_folder_lookups(&folder) {
+                for r in self.lookup(&ns, &terms)? {
+                    let rec = Rec::from_view(&ns, &r);
+                    if music::in_folder(&rec, &folder) && !recs.iter().any(|x| x.ns == rec.ns && x.id == rec.id) {
+                        recs.push(rec);
+                    }
                 }
             }
         }
@@ -697,6 +825,101 @@ mod tests {
         assert_eq!(terms, vec!["file.kind=episode", "media.series|file.series=\"Mr. Bean\""]);
         assert_eq!(key, "media.season|file.season");
         assert_eq!(order, vec!["media.episode|file.episode"]);
+    }
+
+    /// The paths an alternatives term (`path^="a" | path^="b"`) matches, as vorkd's prefix terms do.
+    fn matching<'a>(term: &str, paths: &'a [String]) -> Vec<&'a String> {
+        let prefixes: Vec<String> = term
+            .split(" | ")
+            .map(|t| {
+                let v = t.strip_prefix("path^=\"").and_then(|v| v.strip_suffix('"')).unwrap_or_else(|| panic!("not a quoted path prefix: {t}"));
+                v.to_string()
+            })
+            .collect();
+        paths.iter().filter(|p| prefixes.iter().any(|x| p.starts_with(x.as_str()))).collect()
+    }
+
+    /// A flat folder of 1000 films, each with subtitles and a poster, plus the folder's own pictures.
+    fn flat() -> Vec<String> {
+        let mut v = Vec::new();
+        for i in 0..1000 {
+            v.push(format!("/Films/Film {i}.mkv"));
+            v.push(format!("/Films/Film {i}.en.srt"));
+            v.push(format!("/Films/Film {i}-poster.jpg"));
+        }
+        v.extend(["/Films/Film 7.et.forced.srt", "/Films/film 7.de.srt", "/Films/Film 7-fanart.jpg", "/Films/Folder.jpg", "/Films/poster.png", "/Films/FANART.jpg"].map(String::from));
+        v.push("/Films/Sub/Film 7.en.srt".into());
+        v
+    }
+
+    /// Important 1 of the final review: an item's lookup asks for its own siblings and the folder's pictures, never the whole folder.
+    #[test]
+    fn an_items_lookup_finds_its_siblings_and_folder_pictures_only() {
+        let term = sibling_term("/Films", "Film 7");
+        let all = flat();
+        let found = matching(&term, &all);
+        let mut names: Vec<&str> = found.iter().map(|p| p.as_str()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "/Films/FANART.jpg",
+                "/Films/Film 7-fanart.jpg",
+                "/Films/Film 7-poster.jpg",
+                "/Films/Film 7.en.srt",
+                "/Films/Film 7.et.forced.srt",
+                "/Films/Film 7.mkv",
+                "/Films/Folder.jpg",
+                "/Films/film 7.de.srt",
+                "/Films/poster.png",
+            ]
+        );
+        assert!(!term.split(" | ").any(|t| t == "path^=\"/Films/\""), "never the bare folder");
+        assert!(!found.iter().any(|p| p.starts_with("/Films/Film 70")), "Film 70 is not Film 7's sibling");
+    }
+
+    #[test]
+    fn a_folder_picture_lookup_asks_for_its_names_only() {
+        let names = vec!["cover".to_string(), "folder".to_string()];
+        let term = named_term("/Films/", &names);
+        let all = flat();
+        let found = matching(&term, &all);
+        assert_eq!(found, vec!["/Films/Folder.jpg"]);
+    }
+
+    #[test]
+    fn folder_lookups_are_windowed_views_and_counts() {
+        match folder_lookup_request("films", &["path^=\"/Films/poster.\"".to_string()]) {
+            Request::ViewOpen { libraries, terms, order, blocks, window, .. } => {
+                assert_eq!(libraries, vec!["films".to_string()]);
+                assert!(order.is_empty(), "an order would read the whole path index");
+                assert_eq!(terms, vec!["path^=\"/Films/poster.\"".to_string()]);
+                assert!(blocks);
+                assert_eq!(window, WindowSpec::Start { pos: 0, len: FOLDER_LOOKUP });
+            }
+            _ => panic!(),
+        }
+        match folder_videos_request("films", "/Films/Film (2001)") {
+            Request::GroupOpen { libraries, terms, key, bucket, window, blocks, .. } => {
+                assert_eq!(libraries, vec!["films".to_string()]);
+                assert_eq!(terms, vec!["path^=\"/Films/Film (2001)/\"".to_string(), "mime^=video/".to_string()]);
+                assert_eq!((key.as_str(), bucket.as_str(), blocks), ("path", "dir", false));
+                assert_eq!(window, WindowSpec::Start { pos: 0, len: 1 });
+            }
+            _ => panic!(),
+        }
+    }
+
+    /// An album's folder is asked for its covers by name, and for the images
+    /// and cue sheets that say what they are for: never for every file in it.
+    #[test]
+    fn an_albums_folder_lookups_are_narrow() {
+        let l = album_folder_lookups("/Music/");
+        assert_eq!(l.len(), 3);
+        let all: Vec<String> = ["/Music/Cover.jpg", "/Music/a.flac", "/Music/b.flac", "/Music/folder.png"].map(String::from).to_vec();
+        assert_eq!(matching(&l[0][0], &all), vec!["/Music/Cover.jpg", "/Music/folder.png"]);
+        assert_eq!(l[1], vec!["path^=\"/Music/\"".to_string(), "has:cover.album".to_string()]);
+        assert_eq!(l[2], vec!["path^=\"/Music/\"".to_string(), "has:cue.tracks".to_string()]);
     }
 
     #[test]
