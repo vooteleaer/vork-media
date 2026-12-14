@@ -381,6 +381,27 @@ pub fn item_of_records(ns: &str, r: &RecordView, folder: &[RecordView]) -> Item 
     it
 }
 
+/// Of the records found under `folder` (a `path^` query), the picture of the
+/// folder itself named first in `names` (`cover`, `poster`, …): its small
+/// block as the thumb when it has one.
+pub fn picture_named(ns: &str, folder: &str, found: &[RecordView], names: &[String]) -> Option<Image> {
+    let folder = folder.trim_end_matches('/');
+    let images: Vec<(String, &RecordView)> = found
+        .iter()
+        .filter_map(|r| {
+            let path = text(r, "path")?;
+            if folder_of(&path) != folder {
+                return None;
+            }
+            let (_, _, stem, ext) = split_name(&path);
+            catalog::IMAGE.contains(&ext.as_str()).then(|| (stem.to_lowercase(), r))
+        })
+        .collect();
+    let r = names.iter().find_map(|n| images.iter().find(|(s, _)| s == &n.to_lowercase()).map(|(_, r)| *r))?;
+    let full = r.blocks.first()?.clone();
+    Some(Image { ns: ns.to_string(), thumb: named_block(r, "block:thumb").unwrap_or_else(|| full.clone()), full })
+}
+
 /// Of a series' `episodes` (library and record, any order), the first after
 /// season and episode `last` that isn't `played` (library, record ID).
 pub fn next_after(last: (i64, i64), episodes: &[(String, RecordView)], played: &HashSet<(String, String)>) -> Option<(String, RecordView)> {
@@ -486,6 +507,18 @@ impl Library {
         Ok(Some(item_of_records(ns, &r, &folder)))
     }
 
+    /// The picture of `folder` in library `ns` named first in `names` (one
+    /// `path^` query; none at the library's root): a card's poster or cover
+    /// when its row has none of its own.
+    pub fn folder_picture(&self, ns: &str, folder: &str, names: &[String]) -> Result<Option<Image>, String> {
+        let folder = folder.trim_end_matches('/');
+        if folder.trim_matches('/').is_empty() {
+            return Ok(None);
+        }
+        let found = self.query(ns, &[&quoted("path^", &format!("{folder}/"))])?;
+        Ok(picture_named(ns, folder, &found, names))
+    }
+
     /// The album whose tracks carry `audio.albumkey` `key` in any of
     /// `libraries`, as vork-music reads it: its tracks, then the images and
     /// cue sheets of their folders (only those folders' own files; none for a
@@ -520,7 +553,8 @@ impl Library {
             if seen.len() >= 10 {
                 break;
             }
-            let Ok(Some(r)) = self.record(&p.ns, &p.item) else { continue };
+            // A play is kept in the library the user chose for them, the file may be in another.
+            let Some(r) = std::iter::once(&p.ns).chain(libraries.iter().filter(|l| **l != p.ns)).find_map(|ns| self.record(ns, &p.item).ok().flatten()) else { continue };
             let Some((series, season, episode)) = episode_of(&r) else { continue };
             if seen.contains(&series) {
                 continue;

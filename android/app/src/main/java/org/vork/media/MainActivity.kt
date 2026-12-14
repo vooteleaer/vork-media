@@ -30,14 +30,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /** Where the app is: a stack, the top shown. */
 sealed class Screen {
     data object Home : Screen()
-    data class All(val view: Kind, val kind: Kind, val title: String) : Screen()
-    data class Details(val id: String) : Screen()
+    /** Every film, series, home video, album or audiobook, a page at a time. */
+    data class All(val shelf: Shelf, val title: String) : Screen()
+    /** An item by its ID; [ns] the library of a file's record (read when it opens). */
+    data class Details(val id: String, val ns: String? = null) : Screen()
     data object Downloaded : Screen()
     data object Settings : Screen()
     data object Search : Screen()
@@ -46,6 +52,7 @@ sealed class Screen {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Startup.created == 0L) Startup.created = android.os.SystemClock.elapsedRealtime()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF8AB4F8), background = Color(0xFF101114), surface = Color(0xFF101114))) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App() }
@@ -67,7 +74,14 @@ fun App() {
             Media.load()
             if (!Media.loaded) delay(5_000)
         }
-        Media.watch()
+    }
+    // Changes from here or elsewhere (a new film, a position written on another
+    // device): each view waits on vorkd and applies what it says, while on screen.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(Unit) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow { Media.generation }.collectLatest { Media.followAll() }
+        }
     }
     val problem = Vork.problem
     if (!Media.loaded) {
@@ -107,7 +121,7 @@ fun App() {
             when (val s = stack.last()) {
                 Screen.Home -> Home(go)
                 is Screen.All -> AllOf(s, go)
-                is Screen.Details -> Details(s.id, go)
+                is Screen.Details -> Details(s.id, s.ns, go)
                 Screen.Downloaded -> DownloadsScreen(go)
                 Screen.Settings -> SettingsScreen { letIn.launch(Vork.letIn()) }
                 Screen.Search -> SearchScreen(go)

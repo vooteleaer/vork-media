@@ -65,4 +65,8 @@
     <string name="artists">Esitajad</string>
     <string name="filter">Filtreeri</string>
     <string name="nothing_found">Midagi ei leitud</string>
+    <string name="recently_added">Viimati lisatud</string>
+    <string name="n_items">%d faili</string>
+    <string name="n_not_sorted">%d sortimata</string>
+    <string name="not_sorted_hint">%d faili on veel sortimata: need tulevad siia, kui vØrk storage on need läbi lugenud.</string>
 </resources>

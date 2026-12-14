@@ -2,17 +2,27 @@ package org.vork.media
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -69,7 +79,7 @@ enum class Kind { MOVIES, SHOWS, MUSIC, BOOKS, VIDEOS, MOVIE, SERIES, SEASON, EP
     }
 }
 
-/** Something in the catalog: a view, a film, a series, a season, an episode, an artist, an album, a track, a book. */
+/** Something shown: a view, a film, a series, a season, an episode, an artist, an album, a track, a book. */
 data class Item(
     val id: String,
     val kind: Kind,
@@ -96,6 +106,10 @@ data class Item(
     /** A track in a whole-album file: its start and end there in ms (end null: to the file's end). */
     val clipStartMs: Long? = null,
     val clipEndMs: Long? = null,
+    /** A series', album's, artist's or book's group value in its group view (`media.series|file.series`, `audio.albumkey`, `sort.artist`, `file.title`). */
+    val group: String? = null,
+    /** A group's representative file (a series' first episode, an album's first track): where its folder is. */
+    val rep: MediaFile? = null,
 ) {
     /** A match a person may want to check (vork-classify's sure is 0.9). */
     val possibleMatch: Boolean get() = match != null && match < 0.9
@@ -181,26 +195,202 @@ data class Play(
 /** A library this app may use. */
 data class Lib(val name: String, val writable: Boolean)
 
+/** The rows of Home and the "All" screens, each a view of vorkd (ADR-0041). */
+enum class Shelf { FILMS, SERIES, VIDEOS, ALBUMS, ARTISTS, BOOKS }
+
 /**
- * The app's state, one for the process: the libraries, their catalog, what
- * was played (kept on this device at once, written to vØrk storage when
- * playing pauses or stops), and the downloads.
+ * The item a view's row is (the core's own reading of its record), null for
+ * a row without one. A film shows a poster vork-classify fetched; without
+ * one its folder's is looked for ([Pictures]) before its own frame.
+ */
+fun itemOf(r: Row): Item? {
+    val it = r.item?.let { runCatching { Item.of(it) }.getOrNull() } ?: return null
+    return if (it.kind == Kind.MOVIE && blockImg(r, "poster") == null) it.copy(image = null) else it
+}
+
+/** The picture a row's `block:<role>` names (a poster or cover vork-classify fetched). */
+fun blockImg(r: Row, role: String): Img? {
+    val i = r.int("block:$role")?.toInt() ?: return null
+    if (i <= 0) return null
+    val cap = r.blocks.getOrNull(i) ?: return null
+    return Img(r.library, cap, cap)
+}
+
+/** A row's file (where its folder is), without a name of its own. */
+private fun fileOf(r: Row): MediaFile? {
+    val cap = r.blocks.firstOrNull() ?: return null
+    val path = r.text("path").orEmpty()
+    return MediaFile(r.library, cap, r.int("size") ?: 0, path.substringAfterLast('.', "").lowercase(), r.text("mime"), path)
+}
+
+/** A series, album, artist or audiobook: a group of its group view, as a card shows it (its first row stands for it). */
+fun groupItem(shelf: Shelf, g: Group): Item {
+    val r = g.first
+    val (prefix, kind) = when (shelf) {
+        Shelf.SERIES -> "series" to Kind.SERIES
+        Shelf.ALBUMS -> "album" to Kind.ALBUM
+        Shelf.ARTISTS -> "artist" to Kind.ARTIST
+        Shelf.BOOKS -> "book" to Kind.BOOK
+        Shelf.FILMS -> "film" to Kind.MOVIE
+        Shelf.VIDEOS -> "video" to Kind.VIDEO
+    }
+    val name = when (shelf) {
+        Shelf.ALBUMS -> r.text("file.album") ?: g.value
+        Shelf.ARTISTS -> r.text("file.artist") ?: g.value
+        else -> g.value
+    }
+    val image = when (shelf) {
+        Shelf.SERIES -> blockImg(r, "poster")
+        Shelf.ALBUMS -> blockImg(r, "cover")
+        Shelf.ARTISTS -> blockImg(r, "artist") ?: blockImg(r, "cover")
+        else -> blockImg(r, "cover") ?: blockImg(r, "poster")
+    }
+    return Item(
+        id = "$prefix:${g.value}",
+        kind = kind,
+        name = name,
+        sort = g.value.lowercase(),
+        parent = null,
+        year = if (shelf == Shelf.ALBUMS) r.int("file.year")?.toInt()?.takeIf { it > 0 } else null,
+        index = null,
+        parentIndex = null,
+        seriesId = null,
+        seriesName = null,
+        seasonName = null,
+        albumName = null,
+        artistName = if (shelf == Shelf.ALBUMS || shelf == Shelf.BOOKS) r.text("file.artist") else null,
+        durationMs = null,
+        file = null,
+        subtitles = emptyList(),
+        image = image,
+        backdrop = null,
+        group = g.value,
+        rep = fileOf(r),
+    )
+}
+
+/** A series by its name (its group value), as an episode's screen opens it. */
+fun seriesItem(name: String): Item = Item(
+    id = "series:$name", kind = Kind.SERIES, name = name, sort = name.lowercase(), parent = null, year = null, index = null, parentIndex = null,
+    seriesId = null, seriesName = null, seasonName = null, albumName = null, artistName = null, durationMs = null, file = null,
+    subtitles = emptyList(), image = null, backdrop = null, group = name,
+)
+
+/** The album a song row is on (a search finds songs; its card opens the album), null without `audio.albumkey`. */
+fun albumOf(r: Row): Item? = r.text("audio.albumkey")?.let { groupItem(Shelf.ALBUMS, Group(it, 0, r)) }
+
+/** Continue watching: the newest plays started and not finished, at most [n]. */
+fun continuing(plays: Collection<Play>, n: Int = 20): List<Play> = plays.filter { it.resumable }.sortedByDescending { it.atMs }.take(n)
+
+/** What Next up is asked from: the newest plays played to their end, at most [n] (the core reads each one's record). */
+fun nextUpBasis(plays: Collection<Play>, n: Int = 50): List<Play> = plays.filter { it.played }.sortedByDescending { it.atMs }.take(n)
+
+/** A library's media files sorted (with derived keys), and those not yet. */
+data class Count(val sorted: Int, val notSorted: Int)
+
+/** From a library's count views: its files with `file.kind`, and all its video and audio files. */
+fun countOf(sorted: Int, media: Int) = Count(sorted, (media - sorted).coerceAtLeast(0))
+
+/**
+ * Keys for a list's rows by position: each row's own (`library|id`), so a
+ * row keeps its key, and the focus on it, when rows are put in before it; a
+ * key seen already (the same record twice, between two ops) gets its place.
+ */
+fun stableKeys(held: List<Pair<Int, String>>): Map<Int, String> {
+    val seen = HashSet<String>()
+    val out = HashMap<Int, String>(held.size)
+    for ((pos, k) in held.sortedBy { it.first }) out[pos] = if (seen.add(k)) k else "#$pos"
+    return out
+}
+
+/** The folder of a series an episode at [path] is in: the one above its season's (`Season 1`, `Specials`, `S02`), else its own. */
+fun seriesFolder(path: String): String {
+    val own = path.substringBeforeLast('/', "")
+    val name = own.substringAfterLast('/').lowercase()
+    val season = name.startsWith("season") || name.startsWith("specials") || (name.length > 1 && name[0] == 's' && name.drop(1).all { it.isDigit() })
+    return if (season) own.substringBeforeLast('/', "") else own
+}
+
+/** The time from the activity's start to the first Home row shown, logged once (ADR-0041's 2 s). */
+object Startup {
+    var created = 0L
+    private var logged = false
+
+    fun firstRows() {
+        if (logged || created == 0L) return
+        logged = true
+        Log.i("vork-media", "vork-media: first rows in ${SystemClock.elapsedRealtime() - created} ms")
+    }
+}
+
+/**
+ * The app's state, one for the process: the libraries, vorkd's live views of
+ * them that Home and the lists show (ADR-0041: only the rows on screen are
+ * read, the views tell what changes; nothing reads a whole library), what was
+ * played (kept on this device at once, written to vØrk storage when playing
+ * pauses or stops), and the items seen, for the screens that open them.
+ *
+ * Threading: everything here is called on Main; blocking calls run on IO.
  */
 object Media {
     private lateinit var context: Context
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     var libraries by mutableStateOf<List<Lib>>(emptyList())
-    var items by mutableStateOf<Map<String, Item>>(emptyMap())
-    var children by mutableStateOf<Map<String, List<Item>>>(emptyMap())
-    var views by mutableStateOf<List<Item>>(emptyList())
-    var loading by mutableStateOf(false)
+    /** The libraries have been read (vØrk storage answers). */
     var loaded by mutableStateOf(false)
     var error by mutableStateOf("")
     /** By item ID. */
     val plays = mutableStateMapOf<String, Play>()
-    private var counts = JSONObject()
     private val syncing = Mutex()
+    private val loading = Mutex()
+
+    /** The card opened last: the remote is put back on it when Home shows again. */
+    var focusOn: String? = null
+
+    /** Every item a screen showed, by ID: what a details screen, the player and downloads open. */
+    private val known = HashMap<String, Item>()
+    /** Item IDs no library has (a play of a file since deleted): not looked for again until a reload. */
+    private val missing = HashSet<String>()
+
+    // The views Home shows; the "All" screens of series, music and books page the same group views.
+    var recent by mutableStateOf<RowSource?>(null)
+        private set
+    var films by mutableStateOf<RowSource?>(null)
+        private set
+    var videos by mutableStateOf<RowSource?>(null)
+        private set
+    var series by mutableStateOf<GroupSource?>(null)
+        private set
+    var albums by mutableStateOf<GroupSource?>(null)
+        private set
+    var books by mutableStateOf<GroupSource?>(null)
+        private set
+    /** The play records not played to their end: their changes (here or on another device) read the plays again. */
+    private var playsView by mutableStateOf<RowSource?>(null)
+
+    /** A library's count views: its media files with derived keys, and all its video and audio files. */
+    private var countViews by mutableStateOf<Map<String, Pair<RowSource, RowSource>>>(emptyMap())
+    /** Per library, once counted. */
+    val counts: Map<String, Count> by derivedStateOf {
+        countViews.filterValues { (a, b) -> a.version > 0 && b.version > 0 }.mapValues { (_, v) -> countOf(v.first.total, v.second.total) }
+    }
+
+    /** Continue watching and Next up, as items. */
+    var continuing by mutableStateOf<List<Item>>(emptyList())
+        private set
+    var nextUp by mutableStateOf<List<Item>>(emptyList())
+        private set
+
+    /** The views are being opened (Home says nothing's there only after). */
+    var opening by mutableStateOf(false)
+        private set
+
+    /** Bumped when the views are opened anew. */
+    var generation by mutableIntStateOf(0)
+        private set
+
+    private val troubles = HashMap<Any, Trouble>()
 
     fun start(context: Context) {
         appContext = context.applicationContext
@@ -211,7 +401,6 @@ object Media {
 
     private fun prefs() = context.getSharedPreferences("media", Context.MODE_PRIVATE)
 
-    /** Where plays are written in vØrk storage: a library the user chose, or null for this device only. */
     /** The subtitle language last picked in the player ("" for none), else the device's. */
     var subtitleLanguage: String?
         get() = prefs().getString("subtitleLanguage", null)
@@ -229,34 +418,120 @@ object Media {
     }
     private val twoLetter = HashMap<String, String>()
 
+    /** Where plays are written in vØrk storage: a library the user chose, or null for this device only. */
     var stateLibrary: String?
         get() = prefs().getString("stateLibrary", null)
         set(v) {
             prefs().edit().putString("stateLibrary", v).apply()
         }
 
-    fun item(id: String?): Item? = id?.let { items[it] }
+    val shown: List<String> get() = libraries.map { it.name }
+    private val shownJson: String get() = JSONArray(shown).toString()
 
-    fun childrenOf(id: String): List<Item> = children[id].orEmpty()
+    /** An item a screen showed. */
+    fun item(id: String?): Item? = id?.let { known[it] }
 
-    fun view(kind: Kind): Item? = views.find { it.kind == kind }
-
-    /** Every item of `kind` below the view of `view`. */
-    fun all(view: Kind, kind: Kind): List<Item> = items.values.filter { it.kind == kind && under(it, view) }.sortedBy { it.sort }
-
-    private fun under(it: Item, view: Kind): Boolean {
-        var p = it.parent
-        while (p != null) {
-            val i = items[p] ?: return false
-            if (i.kind == view) return true
-            p = i.parent
-        }
-        return false
+    /** Notes an item shown, for the screens that open it. */
+    fun know(item: Item): Item {
+        known[item.id] = item
+        return item
     }
 
-    /** Reads the libraries, their catalog and their plays. */
-    /** Asked to read again while reading: done once that ends. */
-    private var again = false
+    /** The items seen so far (their subtitle languages, for Settings). */
+    fun knownItems(): Collection<Item> = known.values
+
+    /** Item [id] of library [ns] with its folder's pictures and subtitles, read now; null if none (or an error, shown). */
+    suspend fun fetch(ns: String, id: String): Item? {
+        val answer = core { Core.item(ns, id) }
+        if (answer.trim() == "null") return null
+        val j = JSONObject(answer)
+        if (j.has("error")) {
+            error = j.optString("error")
+            return null
+        }
+        return know(Item.of(j))
+    }
+
+    /** The item a play is of: in the play's library first, else in another shown. */
+    private suspend fun itemOfPlay(p: Play): Item? {
+        known[p.item]?.let { return it }
+        if (p.item in missing) return null
+        for (ns in (listOf(p.ns) + shown).distinct().filter { it.isNotEmpty() && it in shown }) {
+            val answer = core { Core.item(ns, p.item) }
+            if (answer.trim() == "null") continue
+            val j = JSONObject(answer)
+            if (j.has("error")) return null
+            return know(Item.of(j))
+        }
+        missing.add(p.item)
+        return null
+    }
+
+    // --- The children of what's seen (Task 4 reads them from views) ---
+
+    fun childrenOf(id: String): List<Item> = known.values.filter { it.parent == id }.sortedWith(order)
+
+    private val order = compareBy<Item>({ it.parentIndex ?: 0 }, { it.index ?: Int.MAX_VALUE }, { it.sort })
+
+    fun descendants(id: String): List<Item> {
+        val out = mutableListOf<Item>()
+        val stack = ArrayDeque(listOf(id))
+        while (stack.isNotEmpty()) for (c in childrenOf(stack.removeLast())) {
+            out.add(c)
+            stack.add(c.id)
+        }
+        return out
+    }
+
+    /** A series' episodes seen, in order, seasons first to last (specials last). */
+    fun episodesOf(series: String): List<Item> = known.values.filter { it.kind == Kind.EPISODE && it.seriesId == series }
+        .sortedWith(compareBy<Item>({ if ((it.parentIndex ?: 0) == 0) Int.MAX_VALUE else it.parentIndex!! }, { it.index ?: Int.MAX_VALUE }))
+
+    /** What plays after `item`: the rest of its season or album, the next season's episodes. */
+    fun following(item: Item): List<Item> = when (item.kind) {
+        Kind.EPISODE -> item.seriesId?.let { s -> episodesOf(s).dropWhile { it.id != item.id }.drop(1) }.orEmpty()
+        Kind.TRACK -> item.parent?.let { p -> childrenOf(p).dropWhile { it.id != item.id }.drop(1) }.orEmpty()
+        else -> emptyList()
+    }
+
+    /** Where to start `item`: where it was left, unless it was finished. */
+    fun startAt(item: Item): Long = plays[item.id]?.takeIf { it.resumable }?.positionMs ?: 0
+
+    // --- The views ---
+
+    /** A row view of the libraries shown (an "All" list, a search): [release] it when its screen leaves. */
+    fun rows(spec: JSONObject): RowSource = RowSource(shown, spec)
+
+    /** A group view of the libraries shown (an artist's albums): [release] it when its screen leaves. */
+    fun groups(spec: JSONObject): GroupSource = GroupSource(shown, spec)
+
+    /** The group view an "All" screen of [shelf] pages (Home's own), null for the row views. */
+    fun groupsOf(shelf: Shelf): GroupSource? = when (shelf) {
+        Shelf.SERIES -> series
+        Shelf.ALBUMS -> albums
+        Shelf.BOOKS -> books
+        else -> null
+    }
+
+    /** The row view spec of [shelf]'s "All" screen. */
+    fun specOf(shelf: Shelf): JSONObject? = when (shelf) {
+        Shelf.FILMS -> Spec.films()
+        Shelf.VIDEOS -> Spec.homeVideos()
+        else -> null
+    }
+
+    /** Lets a view go, off Main. */
+    fun release(source: Any) {
+        troubles.remove(source)?.over()
+        scope.launch {
+            runCatching {
+                when (source) {
+                    is RowSource -> source.release()
+                    is GroupSource -> source.release()
+                }
+            }
+        }
+    }
 
     /** After the app was let in to other libraries: read them, on new connections. */
     fun reload() {
@@ -271,74 +546,187 @@ object Media {
         scope.launch { load() }
     }
 
-    suspend fun load() {
-        if (loading) {
-            again = true
-            return
-        }
-        loading = true
-        try {
-            do {
-                again = false
-                loadOnce()
-            } while (again)
-        } finally {
-            loading = false
-        }
-    }
+    /** Reads the libraries and opens the views of them anew. */
+    suspend fun load() = loading.withLock { loadNow() }
 
-    private suspend fun loadOnce() {
-        try {
-            val answer = core { Core.libraries() }
-            if (answer.trimStart().startsWith("{")) {
-                error = JSONObject(answer).optString("error")
-                return
-            }
-            val a = JSONArray(answer)
-            libraries = (0 until a.length()).map { a.getJSONObject(it) }.map { Lib(it.getString("name"), it.optBoolean("writable")) }
-            val names = JSONArray(libraries.map { it.name }).toString()
-            val cat = JSONObject(core { Core.catalog(names) })
-            val list = cat.getJSONArray("items")
-            val read = HashMap<String, Item>(list.length())
-            for (i in 0 until list.length()) {
-                val it = Item.of(list.getJSONObject(i))
-                read[it.id] = it
-            }
-            val kids = read.values.filter { it.parent != null }.groupBy { it.parent!! }.mapValues { (_, l) -> l.sortedWith(order) }
-            items = read
-            children = kids
-            val v = cat.getJSONArray("views")
-            views = (0 until v.length()).mapNotNull { read[v.getString(it)] }
-            val errors = cat.optJSONObject("errors")
-            error = errors?.keys()?.asSequence()?.joinToString("; ") { "$it: ${errors.getString(it)}" } ?: ""
-            counts = JSONObject(core { Core.changeCounts(names) })
-            syncPlays()
-            loaded = true
-        } catch (e: kotlinx.coroutines.CancellationException) {
+    private suspend fun loadNow() {
+        val answer = try {
+            core { Core.libraries() }
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // An answer that couldn't be read: said, and read again at the next change.
             error = e.message ?: e.toString()
+            return
+        }
+        if (answer.trimStart().startsWith("{")) {
+            error = JSONObject(answer).optString("error")
+            return
+        }
+        error = ""
+        val a = JSONArray(answer)
+        libraries = (0 until a.length()).map { a.getJSONObject(it) }.map { Lib(it.getString("name"), it.optBoolean("writable")) }
+        loaded = true
+        missing.clear()
+        Pictures.clear()
+        opening = true
+        try {
+            openViews()
+        } finally {
+            opening = false
+            generation += 1
         }
     }
 
-    private val order = compareBy<Item>({ it.parentIndex ?: 0 }, { it.index ?: Int.MAX_VALUE }, { it.sort })
+    /**
+     * Opens Home's views and each library's counts, and lets the old ones go.
+     * Each is held as soon as it is made: one that fails to open is opened by
+     * its follow loop later.
+     */
+    private suspend fun openViews() = coroutineScope {
+        val names = shown
+        val old = listOfNotNull(recent, films, videos, series, albums, books, playsView) + countViews.values.flatMap { listOf(it.first, it.second) }
+        if (names.isEmpty()) {
+            recent = null; films = null; videos = null; series = null; albums = null; books = null; playsView = null
+            countViews = emptyMap()
+            old.forEach { release(it) }
+            return@coroutineScope
+        }
+        val rec = RowSource(names, Spec.films(added = true), pageSize = 20)
+        val fi = RowSource(names, Spec.films(), pageSize = 40)
+        val vi = RowSource(names, Spec.homeVideos(), pageSize = 40)
+        val se = GroupSource(names, GroupSpec.series())
+        val al = GroupSource(names, GroupSpec.albums())
+        val bo = GroupSource(names, GroupSpec.books())
+        val pl = RowSource(names, Spec.continueWatching(), pageSize = 20)
+        val counts = libraries.associate { l -> l.name to (RowSource(listOf(l.name), Spec.library()) to RowSource(listOf(l.name), Spec.unsorted())) }
+        recent = rec; films = fi; videos = vi; series = se; albums = al; books = bo; playsView = pl
+        countViews = counts
+        old.forEach { release(it) }
+        // All at once: each on its own connection, the first rows come as soon as their view answers.
+        for (s in listOf(rec, fi, vi, pl)) launch { tryOpen(s) { s.open(); s.ensure(0) } }
+        for (g in listOf(se, al, bo)) launch { tryOpen(g) { g.open() } }
+        for ((x, y) in counts.values) for (v in listOf(x, y)) launch { tryOpen(v) { v.open() } }
+    }
 
-    /** Reads again whenever a library changes, here or on another device. */
-    suspend fun watch() {
-        var known = JSONObject()
-        while (true) {
-            if (libraries.isEmpty()) {
+    /** Opens [source] with [open] now; if that fails, the error shows and its follow loop opens it later. */
+    private suspend fun tryOpen(source: Any, open: suspend () -> Unit) {
+        val trouble = troubles.getOrPut(source) { Trouble() }
+        try {
+            open()
+            trouble.over()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            trouble.show(e)
+        }
+    }
+
+    /**
+     * Waits on [s] while it's held, applying what it says; opens it first if
+     * that hasn't worked yet ([rows]: and reads its first page).
+     */
+    suspend fun follow(s: RowSource, rows: Boolean = false) = keep(s, { s.closed }) {
+        if (s.version == 0) {
+            s.open()
+            if (rows) s.ensure(0)
+        } else {
+            s.waitAndApply(60_000)
+        }
+    }
+
+    suspend fun follow(g: GroupSource) = keep(g, { g.closed }) {
+        if (g.version == 0) g.open() else g.waitAndApply(60_000)
+    }
+
+    /**
+     * Follows every view Home holds, one wait loop each, and keeps Continue
+     * watching and Next up current, until cancelled (a new [generation], or
+     * the app leaves the screen).
+     */
+    suspend fun followAll() = coroutineScope {
+        listOfNotNull(recent, films, videos, playsView).forEach { s -> launch { follow(s, rows = true) } }
+        listOfNotNull(series, albums, books).forEach { g -> launch { follow(g) } }
+        countViews.values.forEach { (a, b) -> launch { follow(a) }; launch { follow(b) } }
+        // A play record changed (here or on another device): the plays read again.
+        playsView?.let { pv ->
+            launch {
+                snapshotFlow { pv.version }.collectLatest { v -> if (v > 0) runCatching { syncPlays() } }
+            }
+        }
+        launch {
+            snapshotFlow { continuing(plays.values).map { it.item to it.atMs } }.collectLatest { refreshContinuing() }
+        }
+        launch {
+            snapshotFlow { nextUpBasis(plays.values).map { it.item } to plays.values.filter { it.resumable }.map { it.item }.toSet() }
+                .collectLatest {
+                    // Plays come in bursts (a sync): asked once they settle.
+                    delay(500)
+                    refreshNextUp()
+                }
+        }
+    }
+
+    private suspend fun refreshContinuing() {
+        continuing = continuing(plays.values).mapNotNull { runCatching { itemOfPlay(it) }.getOrNull() }
+    }
+
+    private val nextUpTrouble = Trouble()
+
+    private suspend fun refreshNextUp() {
+        val basis = nextUpBasis(plays.values)
+        if (basis.isEmpty() || shown.isEmpty()) {
+            nextUp = emptyList()
+            return
+        }
+        val libs = shownJson
+        val ps = JSONArray(basis.map { it.json() }).toString()
+        val answer = core { Core.nextUp(libs, ps) }
+        if (!answer.trimStart().startsWith("[")) {
+            nextUpTrouble.show(runCatching { JSONObject(answer).optString("error") }.getOrDefault(answer))
+            return
+        }
+        nextUpTrouble.over()
+        val a = JSONArray(answer)
+        // One already started shows in Continue watching.
+        nextUp = (0 until a.length()).map { know(Item.of(a.getJSONObject(it))) }.filter { plays[it.id]?.resumable != true }
+    }
+
+    /**
+     * Runs [step] again and again until [done]; an error shows, and it tries
+     * again a little later. The error it showed goes once a step works again,
+     * or once [source] is let go.
+     */
+    private suspend fun keep(source: Any, done: () -> Boolean, step: suspend () -> Unit) {
+        val trouble = troubles.getOrPut(source) { Trouble() }
+        while (!done()) {
+            try {
+                step()
+                trouble.over()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (done()) return
+                trouble.show(e)
                 delay(5_000)
-                continue
             }
-            val w = JSONObject()
-            for (l in libraries) {
-                if (known.has(l.name)) w.put(l.name, known.getLong(l.name)) else if (counts.has(l.name)) w.put(l.name, counts.getLong(l.name))
-            }
-            val r = JSONObject(core { Core.waitChange(w.toString(), 60_000) })
-            known = r.optJSONObject("known") ?: JSONObject()
-            if (r.optBoolean("changed")) load()
+        }
+    }
+
+    /** An error one loop shows, taken away when that loop works again (unless another took its place). */
+    class Trouble {
+        private var shown: String? = null
+
+        fun show(e: Exception) = show(e.message ?: e.toString())
+
+        fun show(m: String) {
+            error = m
+            shown = m
+        }
+
+        fun over() {
+            val m = shown ?: return
+            if (error == m) error = ""
+            shown = null
         }
     }
 
@@ -368,8 +756,9 @@ object Media {
         for (i in 0 until a.length()) {
             val there = Play.of(a.getJSONObject(i))
             val here = plays[there.item]
-            if (here == null || there.atMs >= here.atMs) plays[there.item] = there
-            else if (here.record == null || here.ns != ns) newer.add(here.copy(ns = ns, record = there.record))
+            if (here == null || there.atMs >= here.atMs) {
+                if (here != there) plays[there.item] = there
+            } else if (here.record == null || here.ns != ns) newer.add(here.copy(ns = ns, record = there.record))
         }
         // What was played here and isn't there yet.
         val seen = (0 until a.length()).map { a.getJSONObject(it).getString("item") }.toSet()
@@ -402,7 +791,7 @@ object Media {
         if (flush && stateLibrary != null) scope.launch { syncing.withLock { write(p) } }
     }
 
-    /** Marks an item (and, for a series or season, everything in it) played or not. */
+    /** Marks an item (and, for a series or season, everything of it seen) played or not. */
     fun markPlayed(item: Item, on: Boolean) {
         val targets = if (item.kind.playable) listOf(item) else descendants(item.id).filter { it.kind.playable }
         for (t in targets) {
@@ -423,50 +812,69 @@ object Media {
             saveLocalPlays()
         }
     }
+}
 
-    fun descendants(id: String): List<Item> {
-        val out = mutableListOf<Item>()
-        val stack = ArrayDeque(listOf(id))
-        while (stack.isNotEmpty()) for (c in childrenOf(stack.removeLast())) {
-            out.add(c)
-            stack.add(c.id)
+/** A folder's poster, the first preferred (the core's `POSTER`). */
+val POSTER_NAMES = listOf("poster", "folder", "cover", "movie", "show", "front", "albumart", "artist", "default")
+/** An album folder's cover. */
+val COVER_NAMES = listOf("cover", "folder", "front", "album", "albumart")
+
+/**
+ * The picture a card shows when its row has none of its own: a film's,
+ * video's or episode's from its folder (its item read: one `path^` query), a
+ * series' poster from its folder, an album's or book's cover from theirs.
+ * Each found once, kept until the views are opened anew.
+ */
+object Pictures {
+    private val found = HashMap<String, Img?>()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val lookups = Dispatchers.IO.limitedParallelism(4)
+
+    fun cached(item: Item): Img? = item.image ?: found[item.id]
+
+    fun clear() = found.clear()
+
+    private fun answer(s: String): Img? {
+        val t = s.trim()
+        if (!t.startsWith("{")) return null
+        val j = JSONObject(t)
+        if (j.has("error")) throw ViewException(j.optString("error"))
+        return Img(j.getString("ns"), j.getString("thumb"), j.getString("full"))
+    }
+
+    private fun folderPicture(f: MediaFile, folder: String, names: List<String>): Img? =
+        if (folder.isEmpty()) null else answer(Core.folderPicture(f.ns, folder, JSONArray(names).toString()))
+
+    /** [item]'s picture, looked for (once) if its row had none. */
+    suspend fun of(item: Item): Img? {
+        item.image?.let { return it }
+        if (found.containsKey(item.id)) return found[item.id]
+        val img = try {
+            withContext(lookups) {
+                val f = item.file
+                val rep = item.rep
+                when {
+                    f != null && item.kind.video -> {
+                        val a = Core.item(f.ns, item.id).trim()
+                        if (a.startsWith("{")) JSONObject(a).let { j -> if (j.has("error")) throw ViewException(j.optString("error")) else Item.of(j).image } else null
+                    }
+                    rep == null -> null
+                    item.kind == Kind.SERIES -> folderPicture(rep, seriesFolder(rep.path), POSTER_NAMES)
+                    item.kind == Kind.ALBUM -> folderPicture(rep, rep.path.substringBeforeLast('/', ""), COVER_NAMES)
+                    item.kind == Kind.BOOK -> folderPicture(rep, rep.path.substringBeforeLast('/', ""), POSTER_NAMES)
+                    else -> null
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Not found now (vorkd away): looked for again the next time it shows.
+            return null
         }
-        return out
+        found[item.id] = img
+        return img
     }
-
-    /** Started and not finished, latest first. */
-    fun continuing(): List<Item> = plays.values.filter { it.resumable }.sortedByDescending { it.atMs }.mapNotNull { items[it.item] }
-
-    /** For each series watched lately: its first episode not played after the last one played. */
-    fun nextUp(): List<Item> {
-        val bySeries = plays.values.filter { it.played }.mapNotNull { p -> items[p.item]?.takeIf { it.kind == Kind.EPISODE }?.let { it to p } }
-            .groupBy { it.first.seriesId }
-        val out = mutableListOf<Pair<Item, Long>>()
-        for ((series, list) in bySeries) {
-            if (series == null) continue
-            val episodes = episodesOf(series)
-            val last = list.maxByOrNull { it.second.atMs } ?: continue
-            val at = episodes.indexOfFirst { it.id == last.first.id }
-            val next = episodes.drop(at + 1).firstOrNull { plays[it.id]?.played != true } ?: continue
-            if (plays[next.id]?.resumable == true) continue
-            out.add(next to last.second.atMs)
-        }
-        return out.sortedByDescending { it.second }.map { it.first }
-    }
-
-    /** A series' episodes in order, seasons first to last (specials last). */
-    fun episodesOf(series: String): List<Item> = childrenOf(series).sortedBy { if ((it.index ?: 0) == 0) Int.MAX_VALUE else it.index!! }
-        .flatMap { childrenOf(it.id) }
-
-    /** What plays after `item`: the rest of its season or album, the next season's episodes. */
-    fun following(item: Item): List<Item> = when (item.kind) {
-        Kind.EPISODE -> item.seriesId?.let { s -> episodesOf(s).dropWhile { it.id != item.id }.drop(1) }.orEmpty()
-        Kind.TRACK -> item.parent?.let { p -> childrenOf(p).dropWhile { it.id != item.id }.drop(1) }.orEmpty()
-        else -> emptyList()
-    }
-
-    /** Where to start `item`: where it was left, unless it was finished. */
-    fun startAt(item: Item): Long = plays[item.id]?.takeIf { it.resumable }?.positionMs ?: 0
 }
 
 fun duration(seconds: Long): String {

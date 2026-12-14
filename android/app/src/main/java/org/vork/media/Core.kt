@@ -16,13 +16,11 @@ object Core {
     external fun init(vork: Class<*>)
     /** Keeps the query cache in [path] across starts (ADR-0040). */
     external fun keepQueryCache(path: String)
-    /** The libraries this app may use: `[{name, writable}]`, or `{"error"}`. */
     /** New connections from now on (after the app was let in to other libraries). */
     external fun reconnect()
 
+    /** The libraries this app may use: `[{name, writable}]`, or `{"error"}`. */
     external fun libraries(): String
-    /** The catalog of the libraries named (a JSON array): `{items, views, errors}`. */
-    external fun catalog(libraries: String): String
     /** Opens a row view (ADR-0041) and reads rows `pos..pos+len`: `{view, version, total, start, rows}`, or `{"error"}`. */
     external fun viewOpen(libraries: String, spec: String, pos: Long, len: Long): String
     external fun viewRead(view: Long, pos: Long, len: Long): String
@@ -37,6 +35,8 @@ object Core {
     external fun item(ns: String, id: String): String
     /** The album with `audio.albumkey` `key` and its tracks, `null`, or `{"error"}`. */
     external fun album(libraries: String, key: String): String
+    /** The picture of `folder` in `ns` named first in `names` (a JSON array): `{ns, thumb, full}`, `null`, or `{"error"}`. */
+    external fun folderPicture(ns: String, folder: String, names: String): String
     /** Next up (`plays` as [Play.json] gives, a JSON array): `[item]`. */
     external fun nextUp(libraries: String, plays: String): String
     /** What was played, from library `ns`: `[play]`, or `{"error"}`. */
@@ -47,10 +47,6 @@ object Core {
     external fun readRange(ns: String, cap: String, offset: Long, len: Long, waitMs: Long): ByteArray?
     /** Block `cap` of a record in `ns` if at most `max` bytes, else null. */
     external fun read(ns: String, cap: String, max: Long): ByteArray?
-    /** `{library: change count}`. */
-    external fun changeCounts(libraries: String): String
-    /** Waits (at most `timeoutMs`) until a library in `known` changes: `{changed, known}`. */
-    external fun waitChange(known: String, timeoutMs: Long): String
     /** Where the core writes its own panics (a folder, and the header each report starts with). */
     external fun crashDir(dir: String, header: String)
     /** A crash or trouble report to vØrk storage (`kind`, from `source`): true once it took it. */

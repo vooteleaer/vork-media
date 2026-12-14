@@ -13,7 +13,6 @@ pub mod music;
 pub mod play;
 pub mod views;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use libvork::{AttrValue, Client, Request, Response};
@@ -148,11 +147,6 @@ impl Library {
         unreachable!()
     }
 
-    /// The files of library `ns` (records with a path).
-    pub fn files(&self, ns: &str) -> Result<Vec<RecordView>, String> {
-        self.query(ns, &["has:path"])
-    }
-
     /// What was played in library `ns`.
     pub fn plays(&self, ns: &str) -> Result<Vec<Play>, String> {
         Ok(self.query(ns, &[&format!("type={}", play::TYPE)])?.iter().filter_map(|r| Play::of(ns, r)).collect())
@@ -195,44 +189,6 @@ impl Library {
     pub fn crash_report(&self, kind: &str, source: &str, text: &str) -> Result<(), String> {
         self.request(Request::CrashReport { kind: kind.into(), source: source.into(), text: text.into() }).map(|_| ())
     }
-
-    /// Each library's change count: an app reads again when these differ.
-    pub fn change_counts(&self, libraries: &[String]) -> HashMap<String, u64> {
-        let Ok(mut c) = self.client() else { return HashMap::new() };
-        libraries
-            .iter()
-            .filter_map(|ns| match self.rt.block_on(c.call(Request::Watch { ns: ns.clone(), since: 0, timeout_ms: 0 })) {
-                Ok(Response::Changed { count }) => Some((ns.clone(), count)),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Waits until one of the libraries in `known` (with their change counts)
-    /// changes, for at most `timeout`: whether one did, the counts in `known`
-    /// brought up to date.
-    pub fn wait_change(&self, known: &mut HashMap<String, u64>, timeout: std::time::Duration) -> bool {
-        let watches: Vec<_> = known.iter().filter_map(|(ns, n)| self.client().ok().map(|c| (c, ns.clone(), *n))).collect();
-        if watches.is_empty() {
-            std::thread::sleep(timeout.min(std::time::Duration::from_secs(5)));
-            return false;
-        }
-        match self.rt.block_on(libvork::watch_any(watches, timeout)) {
-            Ok(Some((ns, count))) => {
-                known.insert(ns, count);
-                // Changes come in bursts (a sync merging many): one read for them all.
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let libraries: Vec<String> = known.keys().cloned().collect();
-                known.extend(self.change_counts(&libraries));
-                true
-            }
-            Ok(None) => false,
-            Err(_) => {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                false
-            }
-        }
-    }
 }
 
 /// A read-cap's size: its last field.
@@ -272,8 +228,7 @@ fn kind_name(k: Kind) -> &'static str {
 }
 
 /// One item as an app reads it: its kind, names, numbers, parent and, for a
-/// file, where to read it and its subtitles (the shape [`catalog_json`] gives
-/// each item, so screens and downloads parse one form).
+/// file, where to read it and its subtitles (one form for rows, screens and downloads).
 pub fn item_json(it: &Item) -> Value {
     let pair = |p: &Option<(Guid, String)>| match p {
         Some((id, name)) => json!({ "id": hex(*id), "name": name }),
@@ -301,13 +256,6 @@ pub fn item_json(it: &Item) -> Value {
         "overview": it.overview,
         "match": it.matched,
     })
-}
-
-/// The catalog for an app, as JSON: `{"items": [...], "views": [ids]}`, each
-/// item as [`item_json`] gives it.
-pub fn catalog_json(c: &Catalog) -> Value {
-    let items: Vec<Value> = c.items.values().map(item_json).collect();
-    json!({ "items": items, "views": c.views.iter().map(|v| hex(*v)).collect::<Vec<_>>() })
 }
 
 /// Plays, as an app reads them.
@@ -355,8 +303,8 @@ mod tests {
             ],
             blocks: vec!["cap".into()],
         };
-        let j = catalog_json(&Catalog::build(&[("t".into(), vec![r])]));
-        let film = j["items"].as_array().unwrap().iter().find(|i| i["kind"] == "movie").unwrap().clone();
+        let c = Catalog::build(&[("t".into(), vec![r])]);
+        let film = c.items.values().find(|i| i.kind == Kind::Movie).map(item_json).unwrap();
         assert_eq!(film["overview"], "A museum guard");
         assert_eq!(film["match"], 0.61);
     }

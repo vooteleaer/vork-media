@@ -114,3 +114,22 @@ fn next_up_is_the_first_unplayed_after_the_last_played() {
     assert_eq!(next.1.id, format!("{:032x}", 4), "a played S01E03 is skipped");
     assert!(next_after((1, 4), &episodes, &none).is_none(), "nothing after the last");
 }
+
+/// A card's picture from its folder (one query per card shown): the first of
+/// the names asked for that the folder has, images only, its own files only.
+#[test]
+fn a_folder_picture_by_the_names_asked_first() {
+    use vork_media_core::views::picture_named;
+    let recs = vec![
+        rec(2, "/Music/A/B/folder.jpg", &[("block:thumb", AttrValue::Int(1))], &["small"]),
+        rec(3, "/Music/A/B/cover.png", &[], &[]),
+        rec(4, "/Music/A/B/cover.txt", &[], &[]),
+        rec(5, "/Music/A/B/CD1/cover.jpg", &[], &[]),
+    ];
+    let names = vec!["cover".to_string(), "folder".to_string()];
+    let i = picture_named("m", "/Music/A/B", &recs, &names).unwrap();
+    assert_eq!((i.thumb.as_str(), i.full.as_str()), ("cap3:1000", "cap3:1000"), "cover before folder, not the one below");
+    let i = picture_named("m", "/Music/A/B", &recs, &["folder".to_string()]).unwrap();
+    assert_eq!((i.thumb.as_str(), i.full.as_str()), ("small", "cap2:1000"), "its small block as the thumb");
+    assert!(picture_named("m", "/Music/A/B", &recs, &["front".to_string()]).is_none());
+}

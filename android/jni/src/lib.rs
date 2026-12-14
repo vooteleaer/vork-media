@@ -8,7 +8,6 @@
 #![cfg(unix)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::os::fd::FromRawFd;
 use std::sync::OnceLock;
 
@@ -16,10 +15,10 @@ use jni::objects::{GlobalRef, JByteArray, JClass, JString};
 use jni::sys::{jbyteArray, jlong, jstring};
 use libvork::{AttrValue, GroupOpView, GroupRow, ViewOp, ViewRow};
 use vork_media_core::music::{Album, Track};
-use vork_media_core::views::{FilmOrder, GroupSpec, GroupWait, Groups, Page, Spec, Wait};
+use vork_media_core::views::{item_of_records, FilmOrder, GroupSpec, GroupWait, Groups, Page, Spec, Wait};
 use jni::{JNIEnv, JavaVM};
 use serde_json::{json, Value};
-use vork_media_core::{play, Catalog, Library, Play};
+use vork_media_core::{play, Library, Play};
 
 static VM: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 
@@ -32,10 +31,6 @@ thread_local! {
 /// Raised when the app was let in to other libraries: every thread's core is
 /// made again, so its connections carry what the app may use now.
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Each library's files as last read, with its change count then: one that
-/// hasn't changed since isn't read again.
-static FILES: std::sync::Mutex<Option<HashMap<String, (u64, Vec<vork_media_core::RecordView>)>>> = std::sync::Mutex::new(None);
 
 fn connect() -> Result<std::os::unix::net::UnixStream, String> {
     let (vm, class) = VM.get().ok_or("not set up")?;
@@ -149,10 +144,13 @@ fn attr_json(v: &AttrValue) -> Value {
     }
 }
 
-/// A row of a view: `{library, id, key (base64), attrs, blocks}`.
+/// A row of a view: `{library, id, key (base64), attrs, blocks, item}`, `item`
+/// the record as a screen shows it (`item_json`, from the row alone: no
+/// folder read; a play record's is of no use).
 fn row_json(r: &ViewRow) -> Value {
     let attrs: serde_json::Map<String, Value> = r.record.attrs.iter().map(|(k, v)| (k.clone(), attr_json(v))).collect();
-    json!({ "library": r.library, "id": r.record.id, "key": base64(&r.key), "attrs": attrs, "blocks": r.record.blocks })
+    let item = vork_media_core::item_json(&item_of_records(&r.library, &r.record, &[]));
+    json!({ "library": r.library, "id": r.record.id, "key": base64(&r.key), "attrs": attrs, "blocks": r.record.blocks, "item": item })
 }
 
 fn group_json(g: &GroupRow) -> Value {
@@ -334,6 +332,20 @@ pub extern "system" fn Java_org_vork_media_Core_item<'l>(mut env: JNIEnv<'l>, _:
     out(&mut env, r.to_string())
 }
 
+/// The picture of `folder` in `ns` named first in `names` (a JSON array):
+/// `{ns, thumb, full}`, `null`, or `{"error"}`.
+#[no_mangle]
+pub extern "system" fn Java_org_vork_media_Core_folderPicture<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, ns: JString<'l>, folder: JString<'l>, names: JString<'l>) -> jstring {
+    let (ns, folder) = (arg(&mut env, &ns), arg(&mut env, &folder));
+    let names = list(&mut env, &names);
+    let r = match with(|l| l.folder_picture(&ns, &folder, &names)) {
+        Ok(Some(i)) => json!({ "ns": i.ns, "thumb": i.thumb, "full": i.full }),
+        Ok(None) => Value::Null,
+        Err(e) => json!({ "error": e }),
+    };
+    out(&mut env, r.to_string())
+}
+
 /// Next up for `libraries` from the plays (a JSON array as `Play.json` gives): `[item]`.
 #[no_mangle]
 pub extern "system" fn Java_org_vork_media_Core_nextUp<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, libraries: JString<'l>, plays: JString<'l>) -> jstring {
@@ -342,42 +354,6 @@ pub extern "system" fn Java_org_vork_media_Core_nextUp<'l>(mut env: JNIEnv<'l>, 
     let plays: Vec<Play> = plays.iter().filter_map(Play::from_json).collect();
     let r: Vec<Value> = with(|l| l.next_up(&libraries, &plays)).iter().map(vork_media_core::item_json).collect();
     out(&mut env, Value::Array(r).to_string())
-}
-
-/// The catalog of the libraries in `libraries` (a JSON array of names):
-/// `{"items", "views", "errors": {library: error}}`.
-#[no_mangle]
-pub extern "system" fn Java_org_vork_media_Core_catalog<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, libraries: JString<'l>) -> jstring {
-    let names: Vec<String> = serde_json::from_str(&arg(&mut env, &libraries)).unwrap_or_default();
-    let r = with(|l| {
-        let mut read = Vec::new();
-        let mut errors = serde_json::Map::new();
-        // The counts first: a change while the files are read is read again next time.
-        let counts = l.change_counts(&names);
-        for ns in names {
-            let count = counts.get(&ns).copied();
-            let kept = FILES.lock().unwrap().as_ref().and_then(|m| m.get(&ns)).filter(|(c, _)| Some(*c) == count).map(|(_, f)| f.clone());
-            if let Some(files) = kept {
-                read.push((ns, files));
-                continue;
-            }
-            match l.files(&ns) {
-                Ok(files) => {
-                    if let Some(c) = count {
-                        FILES.lock().unwrap().get_or_insert_with(HashMap::new).insert(ns.clone(), (c, files.clone()));
-                    }
-                    read.push((ns, files))
-                }
-                Err(e) => {
-                    errors.insert(ns, Value::String(e));
-                }
-            }
-        }
-        let mut j = vork_media_core::catalog_json(&Catalog::build(&read));
-        j["errors"] = Value::Object(errors);
-        j
-    });
-    out(&mut env, r.to_string())
 }
 
 /// What was played, from library `ns` (the latest of each item): `[play]`, or `{"error"}`.
@@ -417,23 +393,6 @@ pub extern "system" fn Java_org_vork_media_Core_read<'l>(mut env: JNIEnv<'l>, _:
     let (ns, cap) = (arg(&mut env, &ns), arg(&mut env, &cap));
     let data = with(|l| l.read(&ns, &cap, max.max(0) as u64));
     bytes(&mut env, data)
-}
-
-/// Each library's change count (`libraries` a JSON array): `{name: count}`.
-#[no_mangle]
-pub extern "system" fn Java_org_vork_media_Core_changeCounts<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, libraries: JString<'l>) -> jstring {
-    let libraries: Vec<String> = serde_json::from_str(&arg(&mut env, &libraries)).unwrap_or_default();
-    let r = with(|l| json!(l.change_counts(&libraries)));
-    out(&mut env, r.to_string())
-}
-
-/// Waits until a library in `known` (`{name: count}`) changes, for at most
-/// `timeout_ms`: `{"changed", "known"}`, the counts brought up to date.
-#[no_mangle]
-pub extern "system" fn Java_org_vork_media_Core_waitChange<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, known: JString<'l>, timeout_ms: jlong) -> jstring {
-    let mut known: HashMap<String, u64> = serde_json::from_str(&arg(&mut env, &known)).unwrap_or_default();
-    let changed = with(|l| l.wait_change(&mut known, std::time::Duration::from_millis(timeout_ms.max(0) as u64)));
-    out(&mut env, json!({ "changed": changed, "known": known }).to_string())
 }
 
 /// Where the core's own panics are written (storage ADR-0036): `dir`, each

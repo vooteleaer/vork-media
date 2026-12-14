@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
@@ -66,6 +68,15 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.first
+import org.json.JSONObject
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -123,7 +134,10 @@ fun Card(item: Item, width: Dp = CARD, focus: FocusRequester? = null, onClick: (
     var focused by remember { mutableStateOf(false) }
     val grow by animateFloatAsState(if (focused) 1.06f else 1f, label = "focus")
     val play = Media.plays[item.id]
-    val done = item.kind.playable && play?.played == true || !item.kind.playable && item.kind != Kind.ARTIST && Media.descendants(item.id).let { d -> d.isNotEmpty() && d.filter { it.kind.playable }.all { Media.plays[it.id]?.played == true } }
+    val done = item.kind.playable && play?.played == true
+    // A picture of its own, else its folder's, looked for once it shows.
+    var image by remember(item.id, item.image) { mutableStateOf(Pictures.cached(item)) }
+    LaunchedEffect(item.id, item.image) { if (image == null) image = Pictures.of(item) }
     Column(
         Modifier.width(width).scale(grow)
             .then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
@@ -135,8 +149,8 @@ fun Card(item: Item, width: Dp = CARD, focus: FocusRequester? = null, onClick: (
             Modifier.fillMaxWidth().aspectRatio(if (item.kind.tall) 2f / 3f else 1f).clip(RoundedCornerShape(8.dp))
                 .border(if (focused) 3.dp else 0.dp, if (focused) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(8.dp)),
         ) {
-            Picture(item.image, item.kind, 400, Modifier.fillMaxSize())
-            if (item.image == null) {
+            Picture(image, item.kind, 400, Modifier.fillMaxSize())
+            if (image == null) {
                 Text(item.name, Modifier.align(Alignment.BottomCenter).padding(8.dp), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
             if (play != null && play.resumable) {
@@ -151,30 +165,68 @@ fun Card(item: Item, width: Dp = CARD, focus: FocusRequester? = null, onClick: (
     }
 }
 
+/** Home's first cards of a row view (its first page is read when it opens). */
+private fun firstItems(src: RowSource?, n: Int): List<Item> {
+    if (src == null) return emptyList()
+    src.version
+    return (0 until minOf(src.total, n)).mapNotNull { i -> src.peek(i)?.let(::itemOf) }
+}
+
+/** Home's first cards of a group view. */
+private fun firstGroups(src: GroupSource?, shelf: Shelf, n: Int): List<Item> {
+    if (src == null) return emptyList()
+    src.version
+    return (0 until minOf(src.total, n)).mapNotNull { i -> src.peek(i)?.let { groupItem(shelf, it) } }
+}
+
+/** A Home row: its title, its first cards, how many there are, and the screen with them all. */
+private class Shelfrow(val title: String, val items: List<Item>, val total: Int, val all: Screen?)
+
 @Composable
-private fun RowOf(title: String, items: List<Item>, go: (Screen) -> Unit, all: Screen? = null, focus: FocusRequester? = null) {
-    if (items.isEmpty()) return
+private fun RowOf(row: Shelfrow, go: (Screen) -> Unit, focusId: String?, focus: FocusRequester) {
+    if (row.items.isEmpty()) return
     Row(Modifier.padding(start = 24.dp, top = 20.dp, end = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-        if (all != null) OutlinedButton(onClick = { go(all) }, Modifier.focusRing()) { Text(tr(R.string.all_n, items.size)) }
+        Text(row.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        if (row.all != null) OutlinedButton(onClick = { go(row.all) }, Modifier.focusRing()) { Text(tr(R.string.all_n, row.total)) }
     }
+    // Keyed by the item, not its place: a card put in before the one in focus leaves the focus where it was.
+    val keys = stableKeys(row.items.mapIndexed { i, it -> i to it.id })
     LazyRow(contentPadding = PaddingValues(horizontal = 18.dp)) {
-        items(items.take(40), key = { it.id }) { item ->
-            Card(item, focus = if (item === items.first()) focus else null) { open(item, go) }
+        itemsIndexed(row.items, key = { i, _ -> keys[i] ?: "#$i" }) { _, item ->
+            Card(item, focus = if (item.id == focusId) focus else null) { open(item, go) }
         }
     }
 }
 
 /** A card opened: its details (a film, a series, an album…). */
-fun open(item: Item, go: (Screen) -> Unit) = go(Screen.Details(item.id))
+fun open(item: Item, go: (Screen) -> Unit) {
+    Media.know(item)
+    Media.focusOn = item.id
+    go(Screen.Details(item.id, item.file?.ns))
+}
 
 @Composable
 fun Home(go: (Screen) -> Unit) {
     val first = remember { FocusRequester() }
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val n = 40
+    val rows = listOf(
+        Shelfrow(tr(R.string.continue_), Media.continuing, Media.continuing.size, null),
+        Shelfrow(tr(R.string.next_up), Media.nextUp, Media.nextUp.size, null),
+        Shelfrow(tr(R.string.recently_added), firstItems(Media.recent, 20), Media.recent?.total ?: 0, null),
+        Shelfrow(tr(R.string.films), firstItems(Media.films, n), Media.films?.total ?: 0, Screen.All(Shelf.FILMS, tr(R.string.films))),
+        Shelfrow(tr(R.string.series), firstGroups(Media.series, Shelf.SERIES, n), Media.series?.total ?: 0, Screen.All(Shelf.SERIES, tr(R.string.series))),
+        Shelfrow(tr(R.string.home_videos), firstItems(Media.videos, n), Media.videos?.total ?: 0, Screen.All(Shelf.VIDEOS, tr(R.string.home_videos))),
+        Shelfrow(tr(R.string.music), firstGroups(Media.albums, Shelf.ALBUMS, n), Media.albums?.total ?: 0, Screen.All(Shelf.ALBUMS, tr(R.string.albums))),
+        Shelfrow(tr(R.string.audiobooks), firstGroups(Media.books, Shelf.BOOKS, n), Media.books?.total ?: 0, Screen.All(Shelf.BOOKS, tr(R.string.audiobooks))),
+    ).filter { it.items.isNotEmpty() }
+    // The card the remote is on: the one opened last, when it's still here; else the first.
+    val focusRow = rows.indexOfFirst { r -> r.items.any { it.id == Media.focusOn } }.takeIf { it >= 0 }
+    val focusId = if (focusRow != null) Media.focusOn else rows.firstOrNull()?.items?.firstOrNull()?.id
+    val focusAt = focusRow ?: 0
+    val notSorted = Media.counts.values.sumOf { it.notSorted }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
-        item {
+        item(key = "head") {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, top = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("vØrk Media", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 IconButton(onClick = { go(Screen.Search) }, Modifier.focusRing()) { Icon(Icons.Filled.Search, tr(R.string.search)) }
@@ -184,85 +236,157 @@ fun Home(go: (Screen) -> Unit) {
                 IconButton(onClick = { go(Screen.Settings) }, Modifier.focusRing()) { Icon(Icons.Filled.Settings, tr(R.string.settings)) }
             }
             if (Media.error.isNotEmpty()) Text(Media.error, Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            // Review Focus 4: files vØrk storage hasn't sorted yet show nowhere; say how many.
+            if (notSorted > 0) Text(tr(R.string.not_sorted_hint, notSorted), Modifier.padding(horizontal = 24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
-        val continuing = Media.continuing()
-        val next = Media.nextUp()
-        val films = Media.all(Kind.MOVIES, Kind.MOVIE)
-        val series = Media.all(Kind.SHOWS, Kind.SERIES)
-        val albums = Media.all(Kind.MUSIC, Kind.ALBUM)
-        val books = Media.all(Kind.BOOKS, Kind.BOOK)
-        val videos = Media.all(Kind.VIDEOS, Kind.VIDEO)
-        val rows = listOf(
-            Triple(tr(R.string.continue_), continuing, null),
-            Triple(tr(R.string.next_up), next, null),
-            Triple(tr(R.string.films), films, Screen.All(Kind.MOVIES, Kind.MOVIE, tr(R.string.films))),
-            Triple(tr(R.string.series), series, Screen.All(Kind.SHOWS, Kind.SERIES, tr(R.string.series))),
-            Triple(tr(R.string.music), albums, Screen.All(Kind.MUSIC, Kind.ALBUM, tr(R.string.albums))),
-            Triple(tr(R.string.audiobooks), books, Screen.All(Kind.BOOKS, Kind.BOOK, tr(R.string.audiobooks))),
-            Triple(tr(R.string.home_videos), videos, Screen.All(Kind.VIDEOS, Kind.VIDEO, tr(R.string.home_videos))),
-        ).filter { it.second.isNotEmpty() }
-        rows.forEachIndexed { i, (title, list, all) ->
-            item(key = title) { RowOf(title, list, go, all, if (i == 0) first else null) }
+        rows.forEachIndexed { i, row ->
+            item(key = row.title) { RowOf(row, go, if (i == focusAt) focusId else null, first) }
         }
-        if (rows.isEmpty()) item {
-            Text(
-                tr(R.string.nothing_to_play),
-                Modifier.padding(24.dp),
-            )
+        if (rows.isEmpty()) item(key = "empty") {
+            if (Media.opening) LinearProgressIndicator(Modifier.fillMaxWidth().padding(24.dp))
+            else Text(tr(R.string.nothing_to_play), Modifier.padding(24.dp))
         }
     }
-    // The remote starts on the first card, once there are cards.
-    LaunchedEffect(Media.loaded) {
+    if (rows.isNotEmpty()) SideEffect { Startup.firstRows() }
+    // The remote starts on a card once there are cards; only once: a row's live change doesn't move it.
+    val ready by rememberUpdatedState(rows.isNotEmpty())
+    LaunchedEffect(Unit) {
+        snapshotFlow { ready }.first { it }
         kotlinx.coroutines.delay(100)
         runCatching { first.requestFocus() }
+    }
+}
+
+/**
+ * Reads what a list shows: the first and last positions on screen, when
+ * their page isn't held (a windowed view; a whole one has them all).
+ */
+@Composable
+fun LoadVisible(source: Any, visible: () -> List<Int>) {
+    // Its error goes once a read works again.
+    val trouble = remember(source) { Media.Trouble() }
+    DisposableEffect(source) { onDispose { trouble.over() } }
+    LaunchedEffect(source) {
+        snapshotFlow {
+            val v = when (source) {
+                is RowSource -> source.version
+                is GroupSource -> source.version
+                else -> 0
+            }
+            v to visible()
+        }.collect { (version, shown) ->
+            if (version == 0) return@collect
+            for (i in listOfNotNull(shown.minOrNull(), shown.maxOrNull()).distinct()) {
+                try {
+                    when (source) {
+                        is RowSource -> if (i < source.total && source.peek(i) == null) source.ensure(i)
+                        is GroupSource -> if (i < source.total && source.peek(i) == null) source.ensure(i)
+                    }
+                    trouble.over()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    trouble.show(e)
+                }
+            }
+        }
+    }
+}
+
+/** A row view of its own for a screen: followed while the screen is on (opened by its loop), let go when it leaves. */
+@Composable
+private fun ownRows(key: Any, spec: () -> JSONObject?): RowSource? {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val src = remember(key, Media.generation) { spec()?.let { Media.rows(it) } }
+    DisposableEffect(src) { onDispose { src?.let { Media.release(it) } } }
+    LaunchedEffect(src) {
+        if (src != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { Media.follow(src, rows = true) }
+    }
+    return src
+}
+
+/** A group view of its own for a screen (an artist's albums), as [ownRows]. */
+@Composable
+private fun ownGroups(key: Any, spec: () -> JSONObject?): GroupSource? {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val src = remember(key, Media.generation) { spec()?.let { Media.groups(it) } }
+    DisposableEffect(src) { onDispose { src?.let { Media.release(it) } } }
+    LaunchedEffect(src) {
+        if (src != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { Media.follow(src) }
+    }
+    return src
+}
+
+/** A placeholder where a card's row isn't read yet. */
+@Composable
+private fun Blank(tall: Boolean) {
+    Box(Modifier.width(CARD).padding(6.dp).aspectRatio(if (tall) 2f / 3f else 1f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF1A1C21)))
+}
+
+/** The cards of a row view, a page read as it comes on screen. [click] gets the row and its item (a song opens its album). */
+@Composable
+fun RowGrid(src: RowSource, go: (Screen) -> Unit, click: (Row, Item) -> Unit = { _, it -> open(it, go) }) {
+    val grid = rememberLazyGridState()
+    LoadVisible(src, { grid.layoutInfo.visibleItemsInfo.map { it.index } })
+    val keys = remember(src, src.version) { stableKeys(src.held().map { (p, r) -> p to "${r.library}|${r.id}" }) }
+    LazyVerticalGrid(GridCells.Adaptive(CARD), state = grid, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
+        items(src.total, key = { i -> keys[i] ?: "#$i" }) { i ->
+            src.version
+            val r = src.peek(i)
+            val item = r?.let(::itemOf)
+            if (r == null || item == null) Blank(true) else Card(item, width = CARD) { click(r, item) }
+        }
+    }
+}
+
+/** The cards of a group view (series, albums, books, artists). */
+@Composable
+fun GroupGrid(src: GroupSource, shelf: Shelf, go: (Screen) -> Unit) {
+    val grid = rememberLazyGridState()
+    LoadVisible(src, { grid.layoutInfo.visibleItemsInfo.map { it.index } })
+    val keys = remember(src, src.version) { stableKeys(src.heldAt().map { (p, g) -> p to g.value }) }
+    LazyVerticalGrid(GridCells.Adaptive(CARD), state = grid, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
+        items(src.total, key = { i -> keys[i] ?: "#$i" }) { i ->
+            src.version
+            val g = src.peek(i)
+            if (g == null) Blank(shelf == Shelf.SERIES) else groupItem(shelf, g).let { item -> Card(item, width = CARD) { open(item, go) } }
+        }
     }
 }
 
 @Composable
 fun AllOf(s: Screen.All, go: (Screen) -> Unit) {
     // Music by album or by artist.
-    var kind by remember(s) { mutableStateOf(s.kind) }
-    var filter by remember(s) { mutableStateOf("") }
-    val q = filter.trim()
-    val list = Media.all(s.view, kind).filter { q.isEmpty() || matches(it, q) }
+    var shelf by remember(s) { mutableStateOf(s.shelf) }
+    val rows = ownRows(s.shelf) { Media.specOf(s.shelf) }
+    val artists = ownGroups(shelf == Shelf.ARTISTS) { if (shelf == Shelf.ARTISTS) GroupSpec.artists() else null }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 24.dp, top = 20.dp, end = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (kind == Kind.ARTIST) tr(R.string.artists) else s.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            if (s.view == Kind.MUSIC) {
-                FilterChip(selected = kind == Kind.ALBUM, onClick = { kind = Kind.ALBUM }, label = { Text(tr(R.string.albums)) }, modifier = Modifier.focusRing().padding(end = 8.dp))
-                FilterChip(selected = kind == Kind.ARTIST, onClick = { kind = Kind.ARTIST }, label = { Text(tr(R.string.artists)) }, modifier = Modifier.focusRing())
+            Text(if (shelf == Shelf.ARTISTS) tr(R.string.artists) else s.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            if (s.shelf == Shelf.ALBUMS) {
+                FilterChip(selected = shelf == Shelf.ALBUMS, onClick = { shelf = Shelf.ALBUMS }, label = { Text(tr(R.string.albums)) }, modifier = Modifier.focusRing().padding(end = 8.dp))
+                FilterChip(selected = shelf == Shelf.ARTISTS, onClick = { shelf = Shelf.ARTISTS }, label = { Text(tr(R.string.artists)) }, modifier = Modifier.focusRing())
             }
         }
-        androidx.compose.material3.OutlinedTextField(
-            value = filter,
-            onValueChange = { filter = it },
-            placeholder = { Text(tr(R.string.filter)) },
-            leadingIcon = { Icon(Icons.Filled.Search, null) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-        )
-        LazyVerticalGrid(GridCells.Adaptive(CARD), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
-            items(list, key = { it.id }) { Card(it, width = CARD) { open(it, go) } }
+        val groups = if (shelf == Shelf.ARTISTS) artists else Media.groupsOf(shelf)
+        when {
+            rows != null -> RowGrid(rows, go)
+            groups != null -> GroupGrid(groups, shelf, go)
         }
     }
 }
 
-/** Its name, or its artist's, album's or series' name, holds `q` (any case). */
-private fun matches(it: Item, q: String): Boolean =
-    listOfNotNull(it.name, it.artistName, it.albumName, it.seriesName).any { n -> n.contains(q, ignoreCase = true) }
-
-/** What the search finds first: films and series, then music, books and one's own videos. */
-private val SEARCHED = listOf(Kind.MOVIE, Kind.SERIES, Kind.ARTIST, Kind.ALBUM, Kind.TRACK, Kind.BOOK, Kind.EPISODE, Kind.VIDEO)
-
 @Composable
 fun SearchScreen(go: (Screen) -> Unit) {
     var query by remember { mutableStateOf("") }
+    var asked by remember { mutableStateOf("") }
     val field = remember { FocusRequester() }
-    val q = query.trim()
-    val found = if (q.length < 2) emptyList() else Media.items.values
-        .filter { it.kind in SEARCHED && matches(it, q) }
-        .sortedWith(compareBy<Item>({ SEARCHED.indexOf(it.kind) }, { !it.name.startsWith(q, ignoreCase = true) }, { it.sort }))
-        .take(300)
+    // Asked once typing pauses; words of 2 characters or more.
+    LaunchedEffect(query) {
+        kotlinx.coroutines.delay(300)
+        asked = query.trim().takeIf { q -> q.split(Regex("\\s+")).any { it.length >= 2 } }.orEmpty()
+    }
+    val found = ownRows(asked) { if (asked.isEmpty()) null else Spec.search(asked) }
     Column(Modifier.fillMaxSize()) {
         androidx.compose.material3.OutlinedTextField(
             value = query,
@@ -272,36 +396,38 @@ fun SearchScreen(go: (Screen) -> Unit) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 16.dp).focusRequester(field),
         )
-        if (q.length >= 2 && found.isEmpty()) Text(tr(R.string.nothing_found), Modifier.padding(24.dp))
-        LazyVerticalGrid(GridCells.Adaptive(CARD), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
-            items(found, key = { it.id }) { item ->
-                // A song opens its album.
-                Card(item, width = CARD) { if (item.kind == Kind.TRACK && item.parent != null) go(Screen.Details(item.parent)) else open(item, go) }
-            }
-        }
+        if (found != null && found.version > 0 && found.total == 0) Text(tr(R.string.nothing_found), Modifier.padding(24.dp))
+        // A song opens its album.
+        if (found != null) RowGrid(found, go) { r, item -> open(if (item.kind == Kind.TRACK) albumOf(r) ?: item else item, go) }
     }
     LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
 }
 
 @Composable
-fun Details(id: String, go: (Screen) -> Unit) {
-    val item = Media.item(id) ?: run {
-        Text(tr(R.string.gone), Modifier.padding(24.dp))
+fun Details(id: String, ns: String?, go: (Screen) -> Unit) {
+    var item by remember(id) { mutableStateOf(Media.item(id)) }
+    var read by remember(id) { mutableStateOf(false) }
+    // A file's own record and its folder's pictures and subtitles, read when it opens (a row carries neither).
+    LaunchedEffect(id) {
+        val at = item?.file?.ns ?: ns
+        if (at != null && (item == null || item?.file != null)) Media.fetch(at, id)?.let { item = it }
+        read = true
+    }
+    val it = item ?: run {
+        if (read) Text(tr(R.string.gone), Modifier.padding(24.dp)) else LinearProgressIndicator(Modifier.fillMaxWidth())
         return
     }
-    when (item.kind) {
-        Kind.SERIES, Kind.SEASON -> SeriesDetails(item, go)
-        Kind.ALBUM -> AlbumDetails(item)
+    when (it.kind) {
+        Kind.SERIES, Kind.SEASON -> SeriesDetails(it, go)
+        Kind.ALBUM -> AlbumDetails(it)
         Kind.ARTIST -> {
+            val albums = ownGroups(it.id) { it.group?.let { a -> GroupSpec.artistAlbums(a) } }
             Column(Modifier.fillMaxSize()) {
-                Text(item.name, Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
-                LazyVerticalGrid(GridCells.Adaptive(CARD), contentPadding = PaddingValues(horizontal = 18.dp)) {
-                    items(Media.childrenOf(item.id), key = { it.id }) { Card(it) { open(it, go) } }
-                }
+                Text(it.name, Modifier.padding(start = 24.dp, top = 20.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall)
+                if (albums != null) GroupGrid(albums, Shelf.ALBUMS, go)
             }
         }
-        Kind.MOVIES, Kind.SHOWS, Kind.MUSIC, Kind.BOOKS -> AllOf(Screen.All(item.kind, if (item.kind == Kind.MOVIES) Kind.MOVIE else if (item.kind == Kind.SHOWS) Kind.SERIES else if (item.kind == Kind.MUSIC) Kind.ALBUM else Kind.BOOK, item.name), go)
-        else -> PlayableDetails(item, go)
+        else -> PlayableDetails(it, go)
     }
 }
 
@@ -394,9 +520,10 @@ private fun PlayableDetails(item: Item, go: (Screen) -> Unit) {
                     "${f.container.uppercase()} · ${size(f.size)} · ${f.ns}",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (item.kind == Kind.EPISODE && item.seriesId != null) {
+                val seriesName = item.seriesName
+                if (item.kind == Kind.EPISODE && seriesName != null) {
                     Spacer(Modifier.height(12.dp))
-                    OutlinedButton(onClick = { go(Screen.Details(item.seriesId)) }, Modifier.focusRing()) { Text(tr(R.string.all_of, item.seriesName ?: "")) }
+                    OutlinedButton(onClick = { open(seriesItem(seriesName), go) }, Modifier.focusRing()) { Text(tr(R.string.all_of, seriesName)) }
                 }
             }
         }
@@ -438,7 +565,7 @@ private fun SeriesDetails(item: Item, go: (Screen) -> Unit) {
                 }
             }
         }
-        items(episodes, key = { it.id }) { e -> EpisodeRow(e) { go(Screen.Details(e.id)) } }
+        items(episodes, key = { it.id }) { e -> EpisodeRow(e) { open(e, go) } }
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 }
@@ -530,7 +657,16 @@ fun SettingsScreen(letIn: () -> Unit) {
             Text(tr(R.string.libraries_about), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         items(Media.libraries, key = { it.name }) { l ->
-            Text(if (l.writable) l.name else tr(R.string.read_only, l.name), Modifier.padding(vertical = 4.dp))
+            Column(Modifier.padding(vertical = 4.dp)) {
+                Text(if (l.writable) l.name else tr(R.string.read_only, l.name))
+                // Review Focus 4: what it holds, and what vØrk storage hasn't sorted yet (shown nowhere until it has).
+                val c = Media.counts[l.name]
+                if (c != null) Text(
+                    listOfNotNull(tr(R.string.n_items, c.sorted), tr(R.string.n_not_sorted, c.notSorted).takeIf { c.notSorted > 0 }).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         item {
             Button(onClick = letIn, Modifier.padding(top = 8.dp)) { Text(tr(R.string.choose_libraries)) }
@@ -564,7 +700,7 @@ fun SettingsScreen(letIn: () -> Unit) {
             val device = java.util.Locale.getDefault().language
             // Every language there's a name for, those of the libraries' subtitle files first among equals.
             val languages = remember {
-                (java.util.Locale.getISOLanguages().toList() + Media.items.values.flatMap { it.subtitles.mapNotNull { s -> s.language } })
+                (java.util.Locale.getISOLanguages().toList() + Media.knownItems().flatMap { it.subtitles.mapNotNull { s -> s.language } })
                     .map { Media.language(it) }.distinct()
                     .map { it to java.util.Locale(it).displayLanguage.replaceFirstChar { c -> c.uppercase() } }
                     .filter { (code, name) -> name.isNotEmpty() && !name.equals(code, ignoreCase = true) }

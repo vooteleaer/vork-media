@@ -66,4 +66,8 @@
     <string name="artists">Artists</string>
     <string name="filter">Filter</string>
     <string name="nothing_found">Nothing found</string>
+    <string name="recently_added">Recently added</string>
+    <string name="n_items">%d items</string>
+    <string name="n_not_sorted">%d not sorted yet</string>
+    <string name="not_sorted_hint">%d files aren\'t sorted yet: they show here once vØrk storage has read them.</string>
 </resources>

@@ -33,15 +33,19 @@ object CoreViewApi : ViewApi {
     override fun groupClose(view: Long) = Core.groupClose(view)
 }
 
-/** A row of a view as the core gives it: its record's attributes and blocks, and where it is. */
-class Row(val library: String, val id: String, val key: String, val attrs: JSONObject, val blocks: List<String>) {
+/**
+ * A row of a view as the core gives it: its record's attributes and blocks,
+ * where it is, and the record as a screen shows it ([item], the core's
+ * `item_json` of the row alone).
+ */
+class Row(val library: String, val id: String, val key: String, val attrs: JSONObject, val blocks: List<String>, val item: JSONObject? = null) {
     fun text(k: String): String? = attrs.optString(k, "").takeIf { it.isNotEmpty() && !attrs.isNull(k) }
     fun int(k: String): Long? = if (attrs.has(k) && !attrs.isNull(k)) attrs.optLong(k) else null
 
     companion object {
         fun of(j: JSONObject): Row {
             val b = j.optJSONArray("blocks") ?: JSONArray()
-            return Row(j.getString("library"), j.getString("id"), j.optString("key"), j.optJSONObject("attrs") ?: JSONObject(), List(b.length()) { b.getString(it) })
+            return Row(j.getString("library"), j.getString("id"), j.optString("key"), j.optJSONObject("attrs") ?: JSONObject(), List(b.length()) { b.getString(it) }, j.optJSONObject("item"))
         }
     }
 }
@@ -161,6 +165,12 @@ class RowSource(
         if (p == null && pos in 0 until total) wantedPos = pos
         return p
     }
+
+    /** The row at [pos] if held, without asking for its page (for keys and Home's first rows). */
+    fun peek(pos: Int): Row? = rows[pos]
+
+    /** The rows held, by position. */
+    fun held(): List<Pair<Int, Row>> = rows.entries.map { it.key to it.value }
 
     /** Where row [library]/[id] is among the rows held, the nearest to [near] if twice; null if not held. */
     fun indexOf(library: String, id: String, near: Int): Int? =
@@ -407,6 +417,12 @@ class GroupSource(
         if (g == null && pos in 0 until total) wantedPos = pos
         return g
     }
+
+    /** The group at [pos] if held, without asking for its page. */
+    fun peek(pos: Int): Group? = held[pos]
+
+    /** The groups held, by position. */
+    fun heldAt(): List<Pair<Int, Group>> = held.entries.map { it.key to it.value }
 
     /** The held group of [value], if any. */
     fun find(value: String): Group? = held.values.firstOrNull { it.value == value }
