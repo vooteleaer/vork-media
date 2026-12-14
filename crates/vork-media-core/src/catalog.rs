@@ -124,14 +124,14 @@ pub struct Catalog {
     pub views: Vec<Guid>,
 }
 
-const VIDEO: &[&str] = &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "mpg", "mpeg", "ogv", "3gp"];
-const AUDIO: &[&str] = &["mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "wma", "alac", "aiff", "ape", "wv"];
-const BOOK_AUDIO: &[&str] = &["m4b"];
-const SUBTITLE: &[&str] = &["srt", "vtt", "ass", "ssa", "sub"];
-const IMAGE: &[&str] = &["jpg", "jpeg", "png", "webp"];
+pub(crate) const VIDEO: &[&str] = &["mkv", "mp4", "m4v", "avi", "mov", "webm", "ts", "m2ts", "wmv", "mpg", "mpeg", "ogv", "3gp"];
+pub(crate) const AUDIO: &[&str] = &["mp3", "flac", "m4a", "ogg", "opus", "wav", "aac", "wma", "alac", "aiff", "ape", "wv"];
+pub(crate) const BOOK_AUDIO: &[&str] = &["m4b"];
+pub(crate) const SUBTITLE: &[&str] = &["srt", "vtt", "ass", "ssa", "sub"];
+pub(crate) const IMAGE: &[&str] = &["jpg", "jpeg", "png", "webp"];
 /// A folder's poster, the first preferred.
-const POSTER: &[&str] = &["poster", "folder", "cover", "movie", "show", "front", "albumart", "artist", "default"];
-const BACKDROP: &[&str] = &["fanart", "backdrop", "background", "art"];
+pub(crate) const POSTER: &[&str] = &["poster", "folder", "cover", "movie", "show", "front", "albumart", "artist", "default"];
+pub(crate) const BACKDROP: &[&str] = &["fanart", "backdrop", "background", "art"];
 
 /// A stable ID for a folder-like item: from its kind and name.
 pub fn made_id(kind: &str, key: &str) -> Guid {
@@ -192,7 +192,7 @@ fn attr_num(r: &RecordView, key: &str) -> Option<f64> {
 }
 
 /// The name a sort goes by: without a leading article, lowercased.
-fn sort_name(name: &str) -> String {
+pub(crate) fn sort_name(name: &str) -> String {
     let l = name.to_lowercase();
     for a in ["the ", "a ", "an "] {
         if let Some(rest) = l.strip_prefix(a) {
@@ -278,7 +278,28 @@ fn folder_key(ns: &str, dirs: &[&str]) -> String {
     format!("{ns}\u{0}{}", dirs.join("/"))
 }
 
-fn split_name(path: &str) -> (Vec<&str>, &str, String, String) {
+/// A subtitle file's stem as its video's stem, language, forced and
+/// hearing-impaired flags: `Film.et.srt`, `Film.et.sdh.srt`, `Film.en.forced.srt`.
+pub(crate) fn subtitle_parts(stem: &str) -> (String, Option<String>, bool, bool) {
+    let mut parts: Vec<&str> = stem.split('.').collect();
+    let mut language = None;
+    let (mut forced, mut hi) = (false, false);
+    while parts.len() > 1 {
+        let last = parts[parts.len() - 1].to_lowercase();
+        match last.as_str() {
+            "forced" => forced = true,
+            "sdh" | "hi" | "cc" => hi = true,
+            l if (l.len() == 2 || l.len() == 3) && l.chars().all(|ch| ch.is_ascii_alphabetic()) => {
+                language.get_or_insert(l.to_string());
+            }
+            _ => break,
+        }
+        parts.pop();
+    }
+    (parts.join("."), language, forced, hi)
+}
+
+pub(crate) fn split_name(path: &str) -> (Vec<&str>, &str, String, String) {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
     let file = parts.last().copied().unwrap_or("");
     let (stem, ext) = match file.rfind('.') {
@@ -335,23 +356,8 @@ impl Catalog {
                     let image = Image { ns: ns.clone(), thumb: thumb.unwrap_or_else(|| cap.clone()), full: cap.clone() };
                     images.entry(folder.to_lowercase()).or_default().push((stem.to_lowercase(), image));
                 } else if SUBTITLE.contains(&ext.as_str()) {
-                    // `Film.et.srt`, `Film.et.sdh.srt`, `Film.en.forced.srt`
-                    let mut parts: Vec<&str> = stem.split('.').collect();
-                    let mut language = None;
-                    let (mut forced, mut hi) = (false, false);
-                    while parts.len() > 1 {
-                        let last = parts[parts.len() - 1].to_lowercase();
-                        match last.as_str() {
-                            "forced" => forced = true,
-                            "sdh" | "hi" | "cc" => hi = true,
-                            l if (l.len() == 2 || l.len() == 3) && l.chars().all(|ch| ch.is_ascii_alphabetic()) => {
-                                language.get_or_insert(l.to_string());
-                            }
-                            _ => break,
-                        }
-                        parts.pop();
-                    }
-                    subs.push((folder, parts.join("."), Subtitle { file, language, forced, hearing_impaired: hi }));
+                    let (base, language, forced, hi) = subtitle_parts(&stem);
+                    subs.push((folder, base, Subtitle { file, language, forced, hearing_impaired: hi }));
                 } else if BOOK_AUDIO.contains(&ext.as_str()) || (top == "books" && AUDIO.contains(&ext.as_str())) {
                     let view = c.view(ViewKind::Books);
                     // `Books/Author/Book/…` (a folder per book), `Books/Author/Book.m4b` (one file per
@@ -691,7 +697,7 @@ impl Catalog {
     }
 }
 
-fn blank(id: Guid, kind: Kind, name: String, parent: Option<Guid>, view: Guid) -> Item {
+pub(crate) fn blank(id: Guid, kind: Kind, name: String, parent: Option<Guid>, view: Guid) -> Item {
     Item {
         id,
         kind,

@@ -9,7 +9,9 @@
 //! (docs/adr/0002-own-player.md).
 
 pub mod catalog;
+pub mod music;
 pub mod play;
+pub mod views;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -269,42 +271,42 @@ fn kind_name(k: Kind) -> &'static str {
     }
 }
 
-/// The catalog for an app, as JSON: `{"items": [...], "views": [ids]}`, each
-/// item with its kind, names, numbers, parent and, for a file, where to read
-/// it and its subtitles.
-pub fn catalog_json(c: &Catalog) -> Value {
+/// One item as an app reads it: its kind, names, numbers, parent and, for a
+/// file, where to read it and its subtitles (the shape [`catalog_json`] gives
+/// each item, so screens and downloads parse one form).
+pub fn item_json(it: &Item) -> Value {
     let pair = |p: &Option<(Guid, String)>| match p {
         Some((id, name)) => json!({ "id": hex(*id), "name": name }),
         None => Value::Null,
     };
-    let items: Vec<Value> = c
-        .items
-        .values()
-        .map(|it| {
-            json!({
-                "id": hex(it.id),
-                "kind": kind_name(it.kind),
-                "name": it.name,
-                "sort": it.sort_name,
-                "parent": it.parent.map(hex),
-                "year": it.year,
-                "index": it.index,
-                "parentIndex": it.parent_index,
-                "series": pair(&it.series),
-                "season": pair(&it.season),
-                "album": pair(&it.album),
-                "artist": pair(&it.artist),
-                "durationMs": it.run_time_ticks.map(|t| t / 10_000),
-                "clip": it.clip.map(|(start, end)| json!({ "start": start, "end": end })),
-                "file": it.file.as_ref().map(|f| json!({ "ns": f.ns, "cap": f.cap, "size": cap_size(&f.cap).unwrap_or(f.size), "container": f.container, "mime": f.mime, "path": f.path })),
-                "subtitles": it.subtitles.iter().map(|s| json!({ "ns": s.file.ns, "cap": s.file.cap, "format": s.file.container, "language": s.language, "forced": s.forced, "hi": s.hearing_impaired })).collect::<Vec<_>>(),
-                "image": image_json(&it.image),
-                "backdrop": image_json(&it.backdrop),
-                "overview": it.overview,
-                "match": it.matched,
-            })
-        })
-        .collect();
+    json!({
+        "id": hex(it.id),
+        "kind": kind_name(it.kind),
+        "name": it.name,
+        "sort": it.sort_name,
+        "parent": it.parent.map(hex),
+        "year": it.year,
+        "index": it.index,
+        "parentIndex": it.parent_index,
+        "series": pair(&it.series),
+        "season": pair(&it.season),
+        "album": pair(&it.album),
+        "artist": pair(&it.artist),
+        "durationMs": it.run_time_ticks.map(|t| t / 10_000),
+        "clip": it.clip.map(|(start, end)| json!({ "start": start, "end": end })),
+        "file": it.file.as_ref().map(|f| json!({ "ns": f.ns, "cap": f.cap, "size": cap_size(&f.cap).unwrap_or(f.size), "container": f.container, "mime": f.mime, "path": f.path })),
+        "subtitles": it.subtitles.iter().map(|s| json!({ "ns": s.file.ns, "cap": s.file.cap, "format": s.file.container, "language": s.language, "forced": s.forced, "hi": s.hearing_impaired })).collect::<Vec<_>>(),
+        "image": image_json(&it.image),
+        "backdrop": image_json(&it.backdrop),
+        "overview": it.overview,
+        "match": it.matched,
+    })
+}
+
+/// The catalog for an app, as JSON: `{"items": [...], "views": [ids]}`, each
+/// item as [`item_json`] gives it.
+pub fn catalog_json(c: &Catalog) -> Value {
+    let items: Vec<Value> = c.items.values().map(item_json).collect();
     json!({ "items": items, "views": c.views.iter().map(|v| hex(*v)).collect::<Vec<_>>() })
 }
 
