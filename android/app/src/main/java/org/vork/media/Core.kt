@@ -19,8 +19,10 @@ object Core {
     /** New connections from now on (after the app was let in to other libraries). */
     external fun reconnect()
 
-    /** The libraries this app may use: `[{name, writable}]`, or `{"error"}`. */
+    /** The libraries this app may use: `[{name}]`, or `{"error"}`. */
     external fun libraries(): String
+    /** Whether this device may change library [ns] (slow for a big library: not on Home's way). */
+    external fun writable(ns: String): Boolean
     /** Opens a row view (ADR-0041) and reads rows `pos..pos+len`: `{view, version, total, start, rows}`, or `{"error"}`. */
     external fun viewOpen(libraries: String, spec: String, pos: Long, len: Long): String
     external fun viewRead(view: Long, pos: Long, len: Long): String

@@ -87,14 +87,24 @@ pub extern "system" fn Java_org_vork_media_Core_init<'l>(env: JNIEnv<'l>, _: JCl
     }
 }
 
-/// The libraries this app was let in to: `[{name, writable}]`, or `{"error"}`.
+/// The libraries this app was let in to: `[{name}]`, or `{"error"}`. Whether
+/// each may be written is asked apart ([`Java_org_vork_media_Core_writable`]):
+/// vorkd answers that with the library's whole summary, seconds for a big
+/// map library on a phone, and Home must not wait for it.
 #[no_mangle]
 pub extern "system" fn Java_org_vork_media_Core_libraries<'l>(mut env: JNIEnv<'l>, _: JClass<'l>) -> jstring {
     let r = with(|l| match l.libraries() {
-        Ok(names) => Value::Array(names.iter().map(|n| json!({ "name": n, "writable": l.writable(n) })).collect()),
+        Ok(names) => Value::Array(names.iter().map(|n| json!({ "name": n })).collect()),
         Err(e) => json!({ "error": e }),
     });
     out(&mut env, r.to_string())
+}
+
+/// Whether this device may change library `ns`.
+#[no_mangle]
+pub extern "system" fn Java_org_vork_media_Core_writable<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, ns: JString<'l>) -> jni::sys::jboolean {
+    let ns = arg(&mut env, &ns);
+    with(|l| l.writable(&ns)) as jni::sys::jboolean
 }
 
 fn track_json(t: &Track) -> Value {

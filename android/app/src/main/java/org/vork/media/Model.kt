@@ -238,7 +238,11 @@ data class Play(
 }
 
 /** A library this app may use. */
-data class Lib(val name: String, val writable: Boolean)
+/** A library the app may use; [writable]: whether this device may change it, null until asked ([Media.readWritable]). */
+data class Lib(val name: String, val writable: Boolean? = null)
+
+/** [libs] with library [name]'s [writable] known (unchanged if it's no longer among them). */
+fun withWritable(libs: List<Lib>, name: String, writable: Boolean): List<Lib> = libs.map { if (it.name == name) it.copy(writable = writable) else it }
 
 /** The rows of Home and the "All" screens, each a view of vorkd (ADR-0041). */
 enum class Shelf { FILMS, SERIES, VIDEOS, ALBUMS, ARTISTS, BOOKS }
@@ -864,7 +868,7 @@ object Media {
         }
         error = ""
         val a = JSONArray(answer)
-        libraries = (0 until a.length()).map { a.getJSONObject(it) }.map { Lib(it.getString("name"), it.optBoolean("writable")) }
+        libraries = (0 until a.length()).map { a.getJSONObject(it) }.map { Lib(it.getString("name")) }
         loaded = true
         missing.clear()
         Pictures.clear()
@@ -874,6 +878,26 @@ object Media {
         } finally {
             opening = false
             generation += 1
+        }
+    }
+
+    private var writableAt = -1
+
+    /**
+     * Asks which libraries may be written, once per [generation]: for
+     * Settings only. vorkd answers it with each library's whole summary
+     * (seconds for a big map library on a phone, and vorkd is busy meanwhile),
+     * so never on the way to Home.
+     */
+    fun readWritable() {
+        if (writableAt == generation) return
+        writableAt = generation
+        val read = libraries
+        scope.launch {
+            for (l in read) {
+                val w = try { core { Core.writable(l.name) } } catch (e: CancellationException) { throw e } catch (e: Exception) { continue }
+                libraries = withWritable(libraries, l.name, w)
+            }
         }
     }
 

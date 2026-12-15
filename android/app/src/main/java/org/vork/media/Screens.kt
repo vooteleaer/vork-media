@@ -842,6 +842,7 @@ fun SettingsScreen(letIn: () -> Unit) {
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf(Media.stateLibrary) }
     var subtitles by remember { mutableStateOf(Media.subtitleLanguage?.let { if (it.isEmpty()) it else Media.language(it) }) }
+    LaunchedEffect(Media.generation) { Media.readWritable() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(24.dp)) {
         item {
             Text(tr(R.string.settings), style = MaterialTheme.typography.headlineSmall)
@@ -851,7 +852,7 @@ fun SettingsScreen(letIn: () -> Unit) {
         }
         items(Media.libraries, key = { it.name }) { l ->
             Column(Modifier.padding(vertical = 4.dp)) {
-                Text(if (l.writable) l.name else tr(R.string.read_only, l.name))
+                Text(if (l.writable != false) l.name else tr(R.string.read_only, l.name))
                 // Review Focus 4: what it holds, and what vØrk storage hasn't sorted yet (shown nowhere until it has).
                 val c = Media.counts[l.name]
                 if (c != null) Text(
@@ -874,7 +875,7 @@ fun SettingsScreen(letIn: () -> Unit) {
                 Media.stateLibrary = null
             }
         }
-        items(Media.libraries.filter { it.writable }, key = { "state-" + it.name }) { l ->
+        items(Media.libraries.filter { it.writable == true }, key = { "state-" + it.name }) { l ->
             ChoiceRow(l.name, state == l.name) {
                 state = l.name
                 Media.stateLibrary = l.name
