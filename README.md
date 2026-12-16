@@ -46,7 +46,7 @@ MIT
 
 ## vØrk Media for Android
 
-`powershell -Command "& android\build-apk.ps1 [-Abis arm64-v8a,x86_64] [-Release]"` (NDK 27, JDK 17, [vork-storage](https://github.com/vooteleaer/vork-storage) next to this repository). It needs vØrk (`org.vork.net`) and vØrk storage (`org.vork.storage`) on the device; the first time, vØrk storage asks which libraries it may use.
+The APK is in each [release](https://github.com/vooteleaer/vork-media/releases) (its version follows vØrk's). To build it yourself: `powershell -Command "& android\build-apk.ps1 [-Abis arm64-v8a,x86_64] [-Release]"` (NDK 27, JDK 17, [vork-storage](https://github.com/vooteleaer/vork-storage) next to this repository). It needs vØrk (`org.vork.net`) and vØrk storage (`org.vork.storage`) on the device; the first time, vØrk storage asks which libraries it may use.
 
 - **Home**: what you were watching (Continue), the next episode of series you watch (Next up), films, series, albums, audiobooks.
 - **A film or episode**: Play, or Resume from where you were (on any of your devices, once a library for that is chosen in Settings); Download; Played.
