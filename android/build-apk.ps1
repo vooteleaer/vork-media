@@ -3,7 +3,7 @@
 # vork storage through the vork storage app (org.vork.storage, on the vork
 # app org.vork.net), which must be installed.
 #
-#     powershell -ExecutionPolicy Bypass -File android\build-apk.ps1 [-Abis arm64-v8a,x86_64] [-Release]
+#     powershell -ExecutionPolicy Bypass -File android\build-apk.ps1 [-Abis arm64-v8a,armeabi-v7a,x86_64] [-Release]
 #
 # Needs the Android SDK with NDK 27 ($env:ANDROID_HOME, default C:\Android\Sdk),
 # JDK 17, rustup targets aarch64-linux-android and x86_64-linux-android, and
@@ -25,11 +25,14 @@ Get-ChildItem "$Here\app\src\main\jniLibs" -Directory -ErrorAction SilentlyConti
     Where-Object { $Abis -notcontains $_.Name } | Remove-Item -Recurse -Force
 
 foreach ($abi in $Abis) {
-    $triple = @{ "arm64-v8a" = "aarch64-linux-android"; "x86_64" = "x86_64-linux-android" }[$abi]
+    $triple = @{ "arm64-v8a" = "aarch64-linux-android"; "armeabi-v7a" = "armv7-linux-androideabi"; "x86_64" = "x86_64-linux-android" }[$abi]
+    if (-not $triple) { throw "unknown ABI $abi" }
+    # The NDK's compiler for it (32-bit ARM's is named armv7a-…).
+    $clang = "$Bin\$($triple.Replace('armv7-', 'armv7a-'))$Api-clang.cmd"
     $var = $triple.ToUpper().Replace("-", "_")
     $under = $triple.Replace("-", "_")
-    Set-Item "env:CARGO_TARGET_${var}_LINKER" "$Bin\$triple$Api-clang.cmd"
-    Set-Item "env:CC_$under" "$Bin\$triple$Api-clang.cmd"
+    Set-Item "env:CARGO_TARGET_${var}_LINKER" $clang
+    Set-Item "env:CC_$under" $clang
     Set-Item "env:AR_$under" "$Bin\llvm-ar.exe"
     Write-Host "== $abi ($triple)"
     Invoke-Cargo build --release --target $triple --manifest-path "$Root\Cargo.toml" -p vork-media-jni

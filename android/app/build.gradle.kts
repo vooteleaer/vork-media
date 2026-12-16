@@ -27,7 +27,7 @@ android {
         targetSdk = 34
         versionCode = commits
         versionName = if (released) workspaceVersion else "$workspaceVersion-dev.$commits"
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     buildFeatures { compose = true }
