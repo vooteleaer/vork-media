@@ -866,7 +866,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vork-jellyfin"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "regex",
  "serde",
@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "vork-media"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "axum",
  "form_urlencoded",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "vork-media-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "libvork",
  "regex",
@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "vork-media-jni"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "jni",
  "libvork",

@@ -4,7 +4,7 @@ members = ["crates/vork-jellyfin", "crates/vork-media-core", "crates/vork-media"
 default-members = ["crates/vork-jellyfin", "crates/vork-media-core", "crates/vork-media"]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 license = "MIT"
 publish = false
